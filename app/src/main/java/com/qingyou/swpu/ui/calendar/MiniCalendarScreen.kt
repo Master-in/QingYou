@@ -122,10 +122,10 @@ fun MiniCalendarScreen(onBack: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val isDark = isSystemInDarkTheme()
 
-    ScreenScaffold(hideBottomBar = true) {
-        SettingsPage(title = "月历与日程", onBack = onBack) {
+    ScreenScaffold(hideBottomBar = true, opaqueBackdrop = false) {
+        SettingsPage(title = "月历与日程", onBack = onBack, allowWallpaper = true) {
             Spacer(Modifier.height(8.dp))
-            SettingsCard {
+            SettingsCard(transparentForWallpaper = true) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp)) {
                     // 月份切换栏
                     Row(
@@ -223,11 +223,12 @@ fun MiniCalendarScreen(onBack: () -> Unit) {
             val weekSuffix = selectedSummary.weekNumber?.let { " · 第 $it 周" } ?: ""
             SettingsSectionTitle(
                 "${selectedDate.monthValue}月${selectedDate.dayOfMonth}日 星期$weekdayName$weekSuffix",
+                onWallpaper = true,
             )
 
             // 节假日/调休状态提示
             if (selectedSummary.holidayName != null || selectedSummary.makeup != null) {
-                SettingsCard {
+                SettingsCard(transparentForWallpaper = true) {
                     val bannerTitle = when {
                         selectedSummary.holidayName != null ->
                             "${selectedSummary.holidayName}放假"
@@ -265,7 +266,7 @@ fun MiniCalendarScreen(onBack: () -> Unit) {
 
             // 当日考试
             if (selectedSummary.exams.isNotEmpty()) {
-                SettingsCard {
+                SettingsCard(transparentForWallpaper = true) {
                     selectedSummary.exams.forEachIndexed { idx, exam ->
                         if (idx > 0) GroupDivider()
                         val start = parseExamStart(exam.kssj)
@@ -321,7 +322,7 @@ fun MiniCalendarScreen(onBack: () -> Unit) {
             }
 
             // 当日课程
-            SettingsCard {
+            SettingsCard(transparentForWallpaper = true) {
                 if (selectedSummary.effectiveCourses.isEmpty()) {
                     Row(
                         Modifier

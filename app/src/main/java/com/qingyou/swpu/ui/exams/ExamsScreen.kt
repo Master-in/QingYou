@@ -252,6 +252,7 @@ fun ExamsScreen(
 
     // ---- 后台静默刷新（跨天 stale 缓存命中后） ----
     suspend fun refreshExamsInBackground(sem: Semester) {
+        if (DailySync.isQuietHours()) return
         runCatching {
             val items = app.client.fetchExams(sem)
             app.cache.saveExams(sem, items)
@@ -260,6 +261,7 @@ fun ExamsScreen(
     }
 
     suspend fun refreshGradesInBackground(sem: Semester) {
+        if (DailySync.isQuietHours()) return
         runCatching {
             val g = app.client.fetchGrades(sem)
             app.cache.saveGrades(sem, g)
@@ -270,6 +272,33 @@ fun ExamsScreen(
 
     suspend fun loadExams(force: Boolean = false, showLoading: Boolean = true) {
         val initial = picked ?: return
+        if (!force && DailySync.isQuietHours()) {
+            val cached = app.cache.loadExams(initial)
+            if (cached != null && cached.items.isNotEmpty()) {
+                examSemester = initial
+                exams = cached.items
+                examFallback = null
+                examLoading = false
+                ExamPageCache.loaded = true
+                return
+            }
+            val start = semesters.indexOf(initial).coerceAtLeast(0)
+            for (i in start + 1 until semesters.size) {
+                val older = app.cache.loadExams(semesters[i]) ?: continue
+                if (older.items.isNotEmpty()) {
+                    examSemester = semesters[i]
+                    exams = older.items
+                    examFallback = initial
+                    examLoading = false
+                    ExamPageCache.loaded = true
+                    return
+                }
+            }
+            examSemester = initial
+            examFallback = null
+            examLoading = false
+            return
+        }
         if (showLoading || exams.isEmpty()) examLoading = true
         examError = null
         examFallback = null
@@ -295,15 +324,55 @@ fun ExamsScreen(
             }
         } catch (e: EduException) {
             examLoading = false
-            examError = e.message
+            if (force && DailySync.isQuietHours() && exams.isNotEmpty()) {
+                toast(DailySync.QUIET_HOURS_HINT)
+            } else {
+                examError = if (DailySync.isQuietHours()) DailySync.QUIET_HOURS_HINT else e.message
+            }
         } catch (e: Exception) {
             examLoading = false
-            examError = "网络错误：$e"
+            if (force && DailySync.isQuietHours() && exams.isNotEmpty()) {
+                toast(DailySync.QUIET_HOURS_HINT)
+            } else {
+                examError = if (DailySync.isQuietHours()) DailySync.QUIET_HOURS_HINT else "网络错误：$e"
+            }
         }
     }
 
     suspend fun loadGrades(force: Boolean = false, showLoading: Boolean = true) {
         val initial = picked ?: return
+        if (!force && DailySync.isQuietHours()) {
+            val cached = app.cache.loadGrades(initial)
+            if (cached != null && cached.items.isNotEmpty()) {
+                gradeSemester = initial
+                grades = cached.items
+                gradeStats = computeGradeStats(cached.items)
+                gradeFallback = null
+                gradeLoading = false
+                ExamPageCache.loaded = true
+                ExamPageCache.gradeSettled = true
+                return
+            }
+            val start = semesters.indexOf(initial).coerceAtLeast(0)
+            for (i in start + 1 until semesters.size) {
+                val older = app.cache.loadGrades(semesters[i]) ?: continue
+                if (older.items.isNotEmpty()) {
+                    gradeSemester = semesters[i]
+                    grades = older.items
+                    gradeStats = computeGradeStats(older.items)
+                    gradeFallback = initial
+                    gradeLoading = false
+                    ExamPageCache.loaded = true
+                    ExamPageCache.gradeSettled = true
+                    return
+                }
+            }
+            gradeSemester = initial
+            gradeFallback = null
+            gradeLoading = false
+            ExamPageCache.gradeSettled = true
+            return
+        }
         if (showLoading || grades.isEmpty()) gradeLoading = true
         gradeError = null
         gradeFallback = null
@@ -329,10 +398,18 @@ fun ExamsScreen(
             }
         } catch (e: EduException) {
             gradeLoading = false
-            gradeError = e.message
+            if (force && DailySync.isQuietHours() && grades.isNotEmpty()) {
+                toast(DailySync.QUIET_HOURS_HINT)
+            } else {
+                gradeError = if (DailySync.isQuietHours()) DailySync.QUIET_HOURS_HINT else e.message
+            }
         } catch (e: Exception) {
             gradeLoading = false
-            gradeError = "网络错误：$e"
+            if (force && DailySync.isQuietHours() && grades.isNotEmpty()) {
+                toast(DailySync.QUIET_HOURS_HINT)
+            } else {
+                gradeError = if (DailySync.isQuietHours()) DailySync.QUIET_HOURS_HINT else "网络错误：$e"
+            }
         }
     }
 
@@ -354,7 +431,7 @@ fun ExamsScreen(
         }
         if (sems.isEmpty()) return
         semesters = sems
-        if (picked == null) picked = sems.first()
+        if (picked == null) picked = Semester.pickPreferred(sems) ?: sems.first()
         val initial = picked ?: return
         val start = sems.indexOf(initial).let { if (it < 0) 0 else it }
         val today = LocalDate.now()
@@ -456,7 +533,7 @@ fun ExamsScreen(
         }
         semesters = sems
         // 每日同步可能已写入数据但还没设 picked；选中项必须补齐，否则刷新/切学期没有基准
-        if (picked == null) picked = sems.first()
+        if (picked == null) picked = Semester.pickPreferred(sems) ?: sems.first()
         // 每日同步刚把当前学期的考试+成绩送进页面缓存：直接采用，别再落盘重读闪一帧 loading
         if (ExamPageCache.loaded && ExamPageCache.gradeSettled) {
             examLoading = false

@@ -18,10 +18,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
+import com.qingyou.swpu.ui.wallpaper.Wallpaper
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
@@ -44,13 +46,21 @@ fun slideOverShape(): Shape = RectangleShape
  * （SIGSEGV，体测/电费/设置打开即闪退）；去 shadow 后三页恢复正常。
  */
 @Composable
-fun SlideOverShell(content: @Composable () -> Unit) {
+fun SlideOverShell(
+    transparentForWallpaper: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val bg = if (transparentForWallpaper && Wallpaper.shownGlobally) {
+        Color.Transparent
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
     Box(
         Modifier
             .zIndex(2f)
             .fillMaxSize()
             .clip(slideOverShape())
-            .background(MaterialTheme.colorScheme.surface)
+            .background(bg)
     ) {
         content()
     }
@@ -77,6 +87,7 @@ fun SlideOverShell(content: @Composable () -> Unit) {
 fun <T : Any> PredictiveSlideOver(
     childKey: T?,
     onRequestClose: () -> Unit,
+    transparentForWallpaper: Boolean = false,
     parent: @Composable () -> Unit,
     child: @Composable (T) -> Unit,
 ) {
@@ -128,10 +139,12 @@ fun <T : Any> PredictiveSlideOver(
         // 外层裁剪容器：父页视差左移会超出自身边界——侧栏展开/收起让位时
         // body 左缘与父页视差叠加，父页（如课表）会从覆盖页左侧露出闪帧。
         CompositionLocalProvider(LocalHostSuppressed provides (suppressedByAncestor || childVisible)) {
+            val fadeParent = transparentForWallpaper && Wallpaper.shownGlobally && childVisible
             Box(Modifier.fillMaxSize().clipToBounds()) {
                 Box(
                     Modifier.fillMaxSize().graphicsLayer {
                         translationX = -(1f - progress.value) * size.width / 4f
+                        if (fadeParent) alpha = progress.value.coerceIn(0f, 1f)
                     },
                 ) { parent() }
             }
@@ -144,7 +157,7 @@ fun <T : Any> PredictiveSlideOver(
                     translationX = progress.value * size.width
                 },
             ) {
-                SlideOverShell { child(key) }
+                SlideOverShell(transparentForWallpaper = transparentForWallpaper) { child(key) }
             }
         }
     }

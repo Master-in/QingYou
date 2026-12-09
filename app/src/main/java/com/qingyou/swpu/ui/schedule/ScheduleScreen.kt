@@ -311,7 +311,7 @@ fun ScheduleScreen(
         )
         // 周次日期取失败/页面标着别的学期时沿用同学期上一份缓存：
         // 一次请求抖动不能把开学日抹掉（小部件与自动定位都靠它）
-        val matchWd = wd.usableFor(sem, SchedulePageCache.semestersState.value.firstOrNull())
+        val matchWd = wd.usableFor(sem, Semester.pickPreferred(SchedulePageCache.semestersState.value))
             ?: prevWd
         app.cache.save(sem, result, matchWd)
         courses = result.courses
@@ -337,7 +337,7 @@ fun ScheduleScreen(
             return
         }
         if (!forceRefresh && cached != null) {
-            // 跨天旧缓存：先展示，后台更新
+            // 跨天旧缓存：先展示，非夜间维护时段再后台更新
             courses = cached.result.courses
             studentName = cached.result.studentName
             weekDates = cached.weekDates
@@ -345,7 +345,9 @@ fun ScheduleScreen(
             error = null
             ensureColorIndex(cached.result.courses)
             pushWidget(cached.result.courses, cached.weekDates)
-            scope.launch { runCatching { fetchAndApply(sem) } }
+            if (!DailySync.isQuietHours()) {
+                scope.launch { runCatching { fetchAndApply(sem) } }
+            }
             return
         }
         loading = true
@@ -354,10 +356,18 @@ fun ScheduleScreen(
             fetchAndApply(sem)
         } catch (e: EduException) {
             loading = false
-            error = e.message
+            if (DailySync.isQuietHours() && courses.isNotEmpty()) {
+                toast(DailySync.QUIET_HOURS_HINT)
+            } else {
+                error = if (DailySync.isQuietHours()) DailySync.QUIET_HOURS_HINT else e.message
+            }
         } catch (e: Exception) {
             loading = false
-            error = "网络错误：$e"
+            if (DailySync.isQuietHours() && courses.isNotEmpty()) {
+                toast(DailySync.QUIET_HOURS_HINT)
+            } else {
+                error = if (DailySync.isQuietHours()) DailySync.QUIET_HOURS_HINT else "网络错误：$e"
+            }
         }
     }
 
@@ -371,7 +381,7 @@ fun ScheduleScreen(
             .ifEmpty { app.cache.loadCachedSemesters() }
         if (sems.isEmpty()) return false
         semesters = sems
-        val sem = selected ?: sems.first().also { selected = it }
+        val sem = selected ?: (Semester.pickPreferred(sems) ?: sems.first()).also { selected = it }
         val cached = app.cache.load(sem) ?: return false
         courses = cached.result.courses
         studentName = cached.result.studentName

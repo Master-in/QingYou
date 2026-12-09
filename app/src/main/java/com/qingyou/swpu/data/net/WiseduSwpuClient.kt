@@ -1,7 +1,13 @@
 package com.qingyou.swpu.data.net
 
+import com.qingyou.swpu.data.model.BuildingOption
+import com.qingyou.swpu.data.model.CampusOption
 import com.qingyou.swpu.data.model.Course
+import com.qingyou.swpu.data.model.EmptyClassroom
+import com.qingyou.swpu.data.model.EmptyClassroomQuery
 import com.qingyou.swpu.data.model.ExamRecord
+import com.qingyou.swpu.data.model.floorSortKey
+import com.qingyou.swpu.data.model.inferFloorFromRoom
 import com.qingyou.swpu.data.model.GradeRecord
 import com.qingyou.swpu.data.model.OfficialGpa
 import com.qingyou.swpu.data.model.ScheduleResult
@@ -345,6 +351,244 @@ class WiseduSwpuClient(
         } catch (_: Exception) {
             null
         }
+    }
+
+    override suspend fun fetchCampuses(): List<CampusOption> = withContext(Dispatchers.IO) {
+        ensureSubAppSession("kxjas")
+        val parsed = runCatching {
+            val json = postFormJson("/jwapp/code/83a986fc-e677-400e-99a4-c7bb39c2ca35.do", emptyMap())
+            val rows = json.optJSONObject("datas")
+                ?.optJSONObject("code")
+                ?.optJSONArray("rows")
+                ?: JSONArray()
+            buildList {
+                for (i in 0 until rows.length()) {
+                    val o = rows.optJSONObject(i) ?: continue
+                    val id = cleanText(o.optString("id", ""))
+                    val name = cleanText(o.optString("name", ""))
+                    if (id.isNotEmpty() && name.isNotEmpty()) {
+                        add(CampusOption(id = id, name = name))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+        parsed.ifEmpty {
+            listOf(
+                CampusOption(id = "02", name = "成都校区"),
+                CampusOption(id = "01", name = "南充校区"),
+            )
+        }
+    }
+
+    override suspend fun fetchBuildings(campusId: String): List<BuildingOption> = withContext(Dispatchers.IO) {
+        ensureSubAppSession("kxjas")
+        val primary = parseBuildingsJson(
+            postFormJson(
+                "/jwapp/sys/kxjas/modules/kxjscx/gjxqcxjxl.do",
+                mapOf(
+                    "XXXQDM" to campusId,
+                    "pageSize" to "5000",
+                    "pageNumber" to "1",
+                ),
+            ),
+            campusId,
+        )
+        if (primary.isNotEmpty()) return@withContext primary
+
+        val setting = JSONArray().apply {
+            put(
+                JSONObject().apply {
+                    put("name", "XXXQDM")
+                    put("value", campusId)
+                    put("linkOpt", "AND")
+                    put("builder", "equal")
+                },
+            )
+        }
+        parseBuildingsJson(
+            postFormJson(
+                "/jwapp/sys/kxjas/modules/kxjscx/gjxqcxjxl.do",
+                mapOf(
+                    "querySetting" to setting.toString(),
+                    "pageSize" to "5000",
+                    "pageNumber" to "1",
+                ),
+            ),
+            campusId,
+        )
+    }
+
+    private fun parseBuildingsJson(json: JSONObject, targetCampusId: String): List<BuildingOption> {
+        val rows = json.optJSONObject("datas")
+            ?.optJSONObject("gjxqcxjxl")
+            ?.optJSONArray("rows")
+            ?: return emptyList()
+        val list = mutableListOf<BuildingOption>()
+        for (i in 0 until rows.length()) {
+            val o = rows.optJSONObject(i) ?: continue
+            val id = cleanText(o.optString("JXLDM", ""))
+            val name = cleanText(o.optString("JXLMC", ""))
+            val campus = cleanText(o.optString("XXXQDM", ""))
+            if (id.isEmpty() || name.isEmpty()) continue
+            if (campus.isNotEmpty() && targetCampusId.isNotEmpty() && campus != targetCampusId) continue
+            list.add(BuildingOption(id = id, name = name, campusId = campus.ifEmpty { targetCampusId }))
+        }
+        return list
+    }
+
+    override suspend fun fetchEmptyClassrooms(query: EmptyClassroomQuery): List<EmptyClassroom> =
+        withContext(Dispatchers.IO) {
+            ensureSubAppSession("kxjas")
+            val dateStr = query.date.toString()
+            val start = query.startSection.coerceIn(1, 12)
+            val end = query.endSection.coerceIn(start, 12)
+
+            fun baseRules(kxjcValue: String, kxjcBuilder: String, useSplitSection: Boolean): JSONArray =
+                JSONArray().apply {
+                    if (query.campusId.isNotBlank()) {
+                        put(
+                            JSONObject().apply {
+                                put("name", "XXXQDM")
+                                put("value", query.campusId)
+                                put("linkOpt", "AND")
+                                put("builder", "m_value_equal")
+                            },
+                        )
+                    }
+                    if (!query.buildingId.isNullOrBlank()) {
+                        put(
+                            JSONObject().apply {
+                                put("name", "JXLDM")
+                                put("value", query.buildingId)
+                                put("linkOpt", "AND")
+                                put("builder", "m_value_equal")
+                            },
+                        )
+                    }
+                    put(
+                        JSONObject().apply {
+                            put("name", "KXRQ")
+                            put("value", dateStr)
+                            put("linkOpt", "AND")
+                            put("builder", "equal")
+                        },
+                    )
+                    if (useSplitSection) {
+                        put(
+                            JSONObject().apply {
+                                put("name", "KSJC")
+                                put("value", start.toString())
+                                put("linkOpt", "AND")
+                                put("builder", "moreEqual")
+                            },
+                        )
+                        put(
+                            JSONObject().apply {
+                                put("name", "JSJC")
+                                put("value", end.toString())
+                                put("linkOpt", "AND")
+                                put("builder", "lessEqual")
+                            },
+                        )
+                    } else {
+                        put(
+                            JSONObject().apply {
+                                put("name", "KXJC")
+                                put("value", kxjcValue)
+                                put("linkOpt", "AND")
+                                put("builder", kxjcBuilder)
+                            },
+                        )
+                    }
+                }
+
+            val attempts = listOf(
+                mapOf(
+                    "querySetting" to baseRules("$start,$end", "include", false).toString(),
+                    "KXRQ" to dateStr,
+                    "KSJC" to start.toString(),
+                    "JSJC" to end.toString(),
+                    "XXXQDM" to query.campusId,
+                    "pageSize" to "500",
+                    "pageNumber" to "1",
+                ) + (query.buildingId?.takeIf { it.isNotBlank() }?.let { mapOf("JXLDM" to it) } ?: emptyMap()),
+                mapOf(
+                    "querySetting" to baseRules("$start-$end", "include", false).toString(),
+                    "KXRQ" to dateStr,
+                    "KSJC" to start.toString(),
+                    "JSJC" to end.toString(),
+                    "KXJC" to "$start-$end",
+                    "XXXQDM" to query.campusId,
+                    "pageSize" to "500",
+                    "pageNumber" to "1",
+                ) + (query.buildingId?.takeIf { it.isNotBlank() }?.let { mapOf("JXLDM" to it) } ?: emptyMap()),
+                mapOf(
+                    "querySetting" to baseRules("", "", true).toString(),
+                    "KXRQ" to dateStr,
+                    "KSJC" to start.toString(),
+                    "JSJC" to end.toString(),
+                    "XXXQDM" to query.campusId,
+                    "pageSize" to "500",
+                    "pageNumber" to "1",
+                ) + (query.buildingId?.takeIf { it.isNotBlank() }?.let { mapOf("JXLDM" to it) } ?: emptyMap()),
+            )
+
+            var lastMsg = ""
+            for (form in attempts) {
+                val json = postFormJson("/jwapp/sys/kxjas/modules/kxjscx/cxkxjs.do", form)
+                ensureApiSuccess(json, "空闲教室查询失败")
+                val box = json.optJSONObject("datas")?.optJSONObject("cxkxjs") ?: continue
+                val extMsg = cleanText(box.optJSONObject("extParams")?.optString("msg", "").orEmpty())
+                val rows = box.optJSONArray("rows") ?: JSONArray()
+                if (rows.length() > 0) {
+                    return@withContext parseEmptyClassrooms(rows)
+                }
+                if (extMsg.isEmpty() || !extMsg.contains("未设置")) {
+                    // 参数已被服务端识别但确实无空闲教室
+                    return@withContext emptyList()
+                }
+                lastMsg = extMsg
+            }
+            if (lastMsg.isNotEmpty()) {
+                throw EduException("空闲教室查询参数未匹配（$lastMsg）")
+            }
+            emptyList()
+        }
+
+    private fun parseEmptyClassrooms(rows: JSONArray): List<EmptyClassroom> {
+        val list = mutableListOf<EmptyClassroom>()
+        for (i in 0 until rows.length()) {
+            val o = rows.optJSONObject(i) ?: continue
+            val name = cleanText(o.optString("JASMC", ""))
+                .ifEmpty { cleanText(o.optString("JASDM", "")) }
+            if (name.isEmpty()) continue
+            val building = cleanText(o.optString("JXLDM_DISPLAY", ""))
+                .ifEmpty { cleanText(o.optString("JXLDM", "")) }
+                .ifEmpty { "其他教学楼" }
+            val campus = cleanText(o.optString("XXXQDM_DISPLAY", ""))
+            val type = cleanText(o.optString("JASLXDM_DISPLAY", ""))
+            val seats = o.optInt("SKZWS", o.optString("SKZWS", "0").toIntOrNull() ?: 0)
+            val examSeats = o.optInt("KSZWS", o.optString("KSZWS", "0").toIntOrNull() ?: 0)
+            val floor = inferFloorFromRoom(cleanText(o.optString("LC", "")), name)
+            val freeSections = cleanText(o.optString("KXJC", ""))
+            val freeTime = cleanText(o.optString("KXSJ", ""))
+            list.add(
+                EmptyClassroom(
+                    name = name,
+                    building = building,
+                    campus = campus,
+                    type = type,
+                    seats = seats,
+                    examSeats = examSeats,
+                    floor = floor,
+                    freeSections = freeSections,
+                    freeTime = freeTime,
+                ),
+            )
+        }
+        return list.sortedWith(
+            compareBy<EmptyClassroom>({ it.building }, { floorSortKey(it.floor) }, { it.name }),
+        )
     }
 
     override suspend fun logout() = withContext(Dispatchers.IO) {

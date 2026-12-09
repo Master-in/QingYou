@@ -54,7 +54,9 @@ import com.qingyou.swpu.ui.settings.SettingsCard
 import com.qingyou.swpu.ui.settings.SettingsPage
 import com.qingyou.swpu.ui.settings.settingsCardBase
 import com.qingyou.swpu.ui.settings.SettingsSectionTitle
+import androidx.compose.ui.graphics.ImageBitmap
 import com.qingyou.swpu.ui.wallpaper.Wallpaper
+import com.qingyou.swpu.ui.wallpaper.WallpaperCropOverlay
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import kotlin.math.roundToInt
@@ -88,6 +90,8 @@ fun PersonalizeScreen(
     var showRemoveConfirm by remember { mutableStateOf(false) }
     val themeAnchor = rememberGlassPopupAnchor()
     var themeRowBounds by remember { mutableStateOf(Rect.Zero) }
+    var cropPreview by remember { mutableStateOf<ImageBitmap?>(null) }
+    var cropSaving by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         enabled = app.store.loadWallpaperEnabled()
@@ -96,18 +100,17 @@ fun PersonalizeScreen(
     }
 
     val picture = Wallpaper.bitmap.value
+    val hasSource = Wallpaper.hasSource(ctx)
     // 相册选择器（Photo Picker）：只给一次性读授权、不给持久化权限，
-    // 所以选中后必须立刻把字节复制进 filesDir，否则下次启动就没图可用了
+    // 选中后把原始文件拷入私有目录，并打开全屏取景裁切页调整位置
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             scope.launch {
-                val error = Wallpaper.import(ctx, uri)
-                if (error != null) {
-                    Toast.makeText(ctx, error, Toast.LENGTH_SHORT).show()
-                } else if (!Wallpaper.enabled.value) {
-                    // 从「开关」进来且首次选图成功：这一刻才真正打开壁纸
-                    Wallpaper.setEnabled(ctx, true)
-                    enabled = true
+                val preview = Wallpaper.saveSourceFromUri(ctx, uri)
+                if (preview == null) {
+                    Toast.makeText(ctx, "所选图片无法解析或解码失败", Toast.LENGTH_SHORT).show()
+                } else {
+                    cropPreview = preview
                 }
             }
         }
@@ -173,6 +176,29 @@ fun PersonalizeScreen(
                     BackHandler(enabled = showThemeMenu) { showThemeMenu = false }
                 }
             }
+            cropPreview?.let { preview ->
+                WallpaperCropOverlay(
+                    previewBitmap = preview,
+                    saving = cropSaving,
+                    onCancel = { if (!cropSaving) cropPreview = null },
+                    onConfirm = { l, t, r, b ->
+                        cropSaving = true
+                        scope.launch {
+                            val err = Wallpaper.cropAndSaveFromSource(ctx, l, t, r, b)
+                            cropSaving = false
+                            if (err != null) {
+                                Toast.makeText(ctx, err, Toast.LENGTH_SHORT).show()
+                            } else {
+                                if (!Wallpaper.enabled.value) {
+                                    Wallpaper.setEnabled(ctx, true)
+                                    enabled = true
+                                }
+                                cropPreview = null
+                            }
+                        }
+                    },
+                )
+            }
         },
     ) {
         SettingsPage(title = "个性化（Beta）", onBack = onBack) {
@@ -206,7 +232,7 @@ fun PersonalizeScreen(
                 )
                 BasicComponent(
                     title = "选择壁纸",
-                    summary = "从相册选一张，只存本机私有目录（不上传、不改相册）",
+                    summary = "从相册选一张并自由截选位置，原图高清晰仅存本机",
                     endActions = {
                         Icon(
                             Icons.Outlined.ChevronRight,
@@ -217,6 +243,30 @@ fun PersonalizeScreen(
                     },
                     onClick = { openPicker() },
                 )
+                if (hasSource || picture != null) {
+                    BasicComponent(
+                        title = "调整壁纸位置",
+                        summary = "在保留的完整原图中重新拖动与缩放取景区域",
+                        endActions = {
+                            Icon(
+                                Icons.Outlined.ChevronRight,
+                                null,
+                                Modifier.size(17.dp),
+                                tint = MiuixTheme.colorScheme.onBackgroundVariant,
+                            )
+                        },
+                        onClick = {
+                            scope.launch {
+                                val preview = Wallpaper.loadSourcePreview(ctx)
+                                if (preview == null) {
+                                    Toast.makeText(ctx, "未找到壁纸原图，请重新选择", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    cropPreview = preview
+                                }
+                            }
+                        },
+                    )
+                }
                 SliderRow(
                     title = "压暗强度",
                     subtitle = "越高越好读，越低越看得清壁纸",
