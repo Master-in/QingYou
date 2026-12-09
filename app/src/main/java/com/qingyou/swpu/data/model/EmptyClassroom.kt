@@ -38,22 +38,27 @@ data class EmptyClassroom(
 )
 
 /**
- * 从教室名称或楼层字段推断楼层标签（如 `明辨楼C103` -> `1层`，`第一实验楼1107` -> `11层`）。
+ * 从教室名称或楼层字段推断楼层标签：
+ * - 四位数字编号 `abcd`（如 `第二教学楼2101`、`第四教学楼4305`）：`a` 为楼栋号，`b` 为楼层，`cd` 为房间号 → `b层`（如 `2101` → `1层`）；
+ * - 三位数字编号 `bcd`（如 `明辨楼C103`、`明辨楼C202`）：首位 `b` 为楼层 → `b层`；
+ * - 无 3/4 位编号时再回退读取教务返回的 `LC` 字段。
  */
 fun inferFloorFromRoom(explicitFloor: String, roomName: String): String {
+    val digits = Regex("""[A-Za-z]?(\d{3,4})\b""").findAll(roomName).lastOrNull()?.groupValues?.get(1)
+    if (digits != null) {
+        val floorNum = when (digits.length) {
+            4 -> digits[1].digitToIntOrNull()
+            3 -> digits[0].digitToIntOrNull()
+            else -> null
+        }
+        if (floorNum != null && floorNum > 0) return "${floorNum}层"
+    }
+
     val clean = explicitFloor.trim()
     val expNum = clean.toIntOrNull()
-    if (expNum != null && expNum > 0) return "${expNum}层"
+    if (expNum != null && expNum in 1..20) return "${expNum}层"
     if (clean.isNotEmpty() && !clean.equals("null", ignoreCase = true)) return clean
-
-    val digits = Regex("""[A-Za-z]?(\d{3,4})\b""").findAll(roomName).lastOrNull()?.groupValues?.get(1)
-        ?: return "其他"
-    val floorNum = when (digits.length) {
-        3 -> digits.substring(0, 1).toIntOrNull()
-        4 -> digits.substring(0, 2).toIntOrNull()
-        else -> null
-    }
-    return if (floorNum != null && floorNum > 0) "${floorNum}层" else "其他"
+    return "其他"
 }
 
 /** 用于楼层分组排序的数值键（数字层在前，其余排后）。 */

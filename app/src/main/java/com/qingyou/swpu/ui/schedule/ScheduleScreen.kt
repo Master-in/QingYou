@@ -81,6 +81,7 @@ import com.qingyou.swpu.ui.LocalHostSuppressed
 import com.qingyou.swpu.ui.LocalNavRailHostsActions
 import com.qingyou.swpu.ui.LocalPageHost
 import com.qingyou.swpu.ui.ScreenScaffold
+import com.qingyou.swpu.ui.SessionGuard
 import androidx.activity.compose.BackHandler
 import com.qingyou.swpu.ui.sync.DailySync
 import com.qingyou.swpu.ui.sync.SyncPhase
@@ -191,14 +192,13 @@ fun ScheduleScreen(
     var showWeekJump by remember { mutableStateOf(false) }
     // 周次跳转对话框：先在对话框内选周次（暂存），点确认才提交
     var pendingWeekF by remember { mutableFloatStateOf(1f) }
-    // 会话失效/同步失败不再常驻角落芯片：阶段一到就弹一次说明对话框
+    // 会话失效交由全局 SessionGuard 统一弹解释窗；同步失败仅在非静默时弹一次
     var showSyncFailInfo by remember { mutableStateOf(false) }
-    var showReloginInfo by remember { mutableStateOf(false) }
     val syncPrompt = DailySync.prompt.value
     LaunchedEffect(syncPrompt) {
         when (syncPrompt) {
             SyncPhase.NeedLogin -> {
-                showReloginInfo = true
+                SessionGuard.notifyExpired()
                 DailySync.prompt.value = null
             }
             SyncPhase.Failed -> {
@@ -474,20 +474,6 @@ fun ScheduleScreen(
             },
             dismissText = "知道了",
             onDismiss = { SchedulePageCache.fallbackNoticeState.value = false },
-        )
-        // 会话失效：直接弹框引导重新登录（不再挂常驻芯片）
-        GlassDialog(
-            visible = showReloginInfo,
-            onDismissRequest = { showReloginInfo = false },
-            title = "需要重新登录",
-            textString = "登录状态已失效。重新登录后才能继续同步课表、考试与成绩。",
-            confirmText = "重新登录",
-            onConfirm = {
-                showReloginInfo = false
-                onRelogin()
-            },
-            dismissText = "稍后",
-            onDismiss = { showReloginInfo = false },
         )
         // 同步失败：说清楚现在看到的是缓存，并按需再跑一次
         GlassDialog(

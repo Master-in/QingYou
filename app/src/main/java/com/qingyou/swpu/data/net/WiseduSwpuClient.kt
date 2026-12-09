@@ -46,7 +46,8 @@ class WiseduSwpuClient(
     override val baseUrl: String = DEFAULT_BASE_URL
 
     private val subAppMutex = Mutex()
-    private val initializedSubApps = mutableSetOf<String>()
+    private val initializedSubApps: MutableSet<String> =
+        java.util.Collections.synchronizedSet(mutableSetOf())
 
     /** 确保请求始终走 HTTPS，并在网络层把服务端返回的 http:// 跳转改写为 https://（避免被系统明文限制或 80 端口超时拦截）。 */
     private val httpsRequestInterceptor = Interceptor { chain ->
@@ -101,6 +102,8 @@ class WiseduSwpuClient(
         val secondErr = tryVerifyEndpoint("/jwapp/sys/homeapp/api/home/kb/xnxq.do") { json ->
             isApiSuccess(json) && json.optJSONArray("datas") != null
         }
+        // 登录页探测时不触发主界面的掉线重登弹窗
+        com.qingyou.swpu.ui.SessionGuard.clear()
         if (secondErr == null) null else firstErr
     }
 
@@ -443,114 +446,66 @@ class WiseduSwpuClient(
             val start = query.startSection.coerceIn(1, 12)
             val end = query.endSection.coerceIn(start, 12)
 
-            fun baseRules(kxjcValue: String, kxjcBuilder: String, useSplitSection: Boolean): JSONArray =
-                JSONArray().apply {
-                    if (query.campusId.isNotBlank()) {
-                        put(
-                            JSONObject().apply {
-                                put("name", "XXXQDM")
-                                put("value", query.campusId)
-                                put("linkOpt", "AND")
-                                put("builder", "m_value_equal")
-                            },
-                        )
-                    }
-                    if (!query.buildingId.isNullOrBlank()) {
-                        put(
-                            JSONObject().apply {
-                                put("name", "JXLDM")
-                                put("value", query.buildingId)
-                                put("linkOpt", "AND")
-                                put("builder", "m_value_equal")
-                            },
-                        )
-                    }
+            val rules = JSONArray().apply {
+                if (query.campusId.isNotBlank()) {
                     put(
                         JSONObject().apply {
-                            put("name", "KXRQ")
-                            put("value", dateStr)
+                            put("name", "XXXQDM")
+                            put("value", query.campusId)
                             put("linkOpt", "AND")
-                            put("builder", "equal")
+                            put("builder", "m_value_equal")
                         },
                     )
-                    if (useSplitSection) {
-                        put(
-                            JSONObject().apply {
-                                put("name", "KSJC")
-                                put("value", start.toString())
-                                put("linkOpt", "AND")
-                                put("builder", "moreEqual")
-                            },
-                        )
-                        put(
-                            JSONObject().apply {
-                                put("name", "JSJC")
-                                put("value", end.toString())
-                                put("linkOpt", "AND")
-                                put("builder", "lessEqual")
-                            },
-                        )
-                    } else {
-                        put(
-                            JSONObject().apply {
-                                put("name", "KXJC")
-                                put("value", kxjcValue)
-                                put("linkOpt", "AND")
-                                put("builder", kxjcBuilder)
-                            },
-                        )
-                    }
                 }
-
-            val attempts = listOf(
-                mapOf(
-                    "querySetting" to baseRules("$start,$end", "include", false).toString(),
-                    "KXRQ" to dateStr,
-                    "KSJC" to start.toString(),
-                    "JSJC" to end.toString(),
-                    "XXXQDM" to query.campusId,
-                    "pageSize" to "500",
-                    "pageNumber" to "1",
-                ) + (query.buildingId?.takeIf { it.isNotBlank() }?.let { mapOf("JXLDM" to it) } ?: emptyMap()),
-                mapOf(
-                    "querySetting" to baseRules("$start-$end", "include", false).toString(),
-                    "KXRQ" to dateStr,
-                    "KSJC" to start.toString(),
-                    "JSJC" to end.toString(),
-                    "KXJC" to "$start-$end",
-                    "XXXQDM" to query.campusId,
-                    "pageSize" to "500",
-                    "pageNumber" to "1",
-                ) + (query.buildingId?.takeIf { it.isNotBlank() }?.let { mapOf("JXLDM" to it) } ?: emptyMap()),
-                mapOf(
-                    "querySetting" to baseRules("", "", true).toString(),
-                    "KXRQ" to dateStr,
-                    "KSJC" to start.toString(),
-                    "JSJC" to end.toString(),
-                    "XXXQDM" to query.campusId,
-                    "pageSize" to "500",
-                    "pageNumber" to "1",
-                ) + (query.buildingId?.takeIf { it.isNotBlank() }?.let { mapOf("JXLDM" to it) } ?: emptyMap()),
-            )
-
-            var lastMsg = ""
-            for (form in attempts) {
-                val json = postFormJson("/jwapp/sys/kxjas/modules/kxjscx/cxkxjs.do", form)
-                ensureApiSuccess(json, "空闲教室查询失败")
-                val box = json.optJSONObject("datas")?.optJSONObject("cxkxjs") ?: continue
-                val extMsg = cleanText(box.optJSONObject("extParams")?.optString("msg", "").orEmpty())
-                val rows = box.optJSONArray("rows") ?: JSONArray()
-                if (rows.length() > 0) {
-                    return@withContext parseEmptyClassrooms(rows)
+                if (!query.buildingId.isNullOrBlank()) {
+                    put(
+                        JSONObject().apply {
+                            put("name", "JXLDM")
+                            put("value", query.buildingId)
+                            put("linkOpt", "AND")
+                            put("builder", "m_value_equal")
+                        },
+                    )
                 }
-                if (extMsg.isEmpty() || !extMsg.contains("未设置")) {
-                    // 参数已被服务端识别但确实无空闲教室
-                    return@withContext emptyList()
-                }
-                lastMsg = extMsg
+                put(
+                    JSONObject().apply {
+                        put("name", "KXRQ")
+                        put("value", dateStr)
+                        put("linkOpt", "AND")
+                        put("builder", "equal")
+                    },
+                )
+                put(
+                    JSONObject().apply {
+                        put("name", "KXJC")
+                        put("value", "$start,$end")
+                        put("linkOpt", "AND")
+                        put("builder", "include")
+                    },
+                )
             }
-            if (lastMsg.isNotEmpty()) {
-                throw EduException("空闲教室查询参数未匹配（$lastMsg）")
+
+            val form = buildMap {
+                put("querySetting", rules.toString())
+                put("KXRQ", dateStr)
+                put("KSJC", start.toString())
+                put("JSJC", end.toString())
+                put("XXXQDM", query.campusId)
+                query.buildingId?.takeIf { it.isNotBlank() }?.let { put("JXLDM", it) }
+                put("pageSize", "200")
+                put("pageNumber", "1")
+            }
+
+            val json = postFormJson("/jwapp/sys/kxjas/modules/kxjscx/cxkxjs.do", form)
+            ensureApiSuccess(json, "空闲教室查询失败")
+            val box = json.optJSONObject("datas")?.optJSONObject("cxkxjs") ?: return@withContext emptyList()
+            val rows = box.optJSONArray("rows") ?: JSONArray()
+            if (rows.length() > 0) {
+                return@withContext parseEmptyClassrooms(rows)
+            }
+            val extMsg = cleanText(box.optJSONObject("extParams")?.optString("msg", "").orEmpty())
+            if (extMsg.contains("未设置")) {
+                throw EduException("空闲教室查询参数未匹配（$extMsg）")
             }
             emptyList()
         }
@@ -606,12 +561,18 @@ class WiseduSwpuClient(
 
     // ---- 内部请求与解析 ----
 
+    private fun throwSessionExpired(): Nothing {
+        initializedSubApps.clear()
+        com.qingyou.swpu.ui.SessionGuard.notifyExpired()
+        throw EduException("教务系统登录已失效（可能已在其他设备登录），请重新登录", sessionExpired = true)
+    }
+
     private suspend fun ensureSubAppSession(appCode: String) {
         val already = subAppMutex.withLock { appCode in initializedSubApps }
         if (already) return
         val html = requestRaw("$baseUrl/jwapp/sys/$appCode/*default/index.do")
         if (looksLikeLoginPage(html)) {
-            throw EduException("教务系统会话已失效，请重新登录", sessionExpired = true)
+            throwSessionExpired()
         }
         subAppMutex.withLock { initializedSubApps.add(appCode) }
     }
@@ -646,10 +607,10 @@ class WiseduSwpuClient(
         http.newCall(req).execute().use { resp ->
             val finalUrl = resp.request.url.toString()
             if (finalUrl.contains("jwauthapp/login") || finalUrl.contains("sso.swpu.edu.cn")) {
-                throw EduException("教务系统会话已失效，请重新登录", sessionExpired = true)
+                throwSessionExpired()
             }
             if (resp.code == 401 || resp.code == 403) {
-                throw EduException("教务系统会话已失效，请重新登录", sessionExpired = true)
+                throwSessionExpired()
             }
             if (!resp.isSuccessful) {
                 throw EduException("教务系统返回错误（HTTP ${resp.code}）")
@@ -662,7 +623,7 @@ class WiseduSwpuClient(
         val trimmed = raw.trimStart()
         if (trimmed.startsWith("<")) {
             if (looksLikeLoginPage(trimmed)) {
-                throw EduException("教务系统会话已失效，请重新登录", sessionExpired = true)
+                throwSessionExpired()
             }
             throw EduException("教务系统返回了异常页面")
         }
@@ -686,7 +647,18 @@ class WiseduSwpuClient(
 
     private fun ensureApiSuccess(json: JSONObject, fallbackMsg: String) {
         if (!isApiSuccess(json)) {
+            val code = json.opt("code")?.toString().orEmpty()
             val msg = cleanText(json.optString("msg", "")).ifEmpty { fallbackMsg }
+            if (
+                code == "401" ||
+                code == "403" ||
+                msg.contains("未登录") ||
+                msg.contains("登录超时") ||
+                msg.contains("会话") ||
+                msg.contains("重新登录")
+            ) {
+                throwSessionExpired()
+            }
             throw EduException(msg)
         }
     }

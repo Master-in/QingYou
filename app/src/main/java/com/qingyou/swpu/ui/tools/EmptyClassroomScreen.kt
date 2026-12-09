@@ -1,5 +1,6 @@
 package com.qingyou.swpu.ui.tools
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qingyou.swpu.QingYouApplication
+import com.qingyou.swpu.data.cache.EmptyClassroomCache
 import com.qingyou.swpu.data.model.BuildingOption
 import com.qingyou.swpu.data.model.CampusOption
 import com.qingyou.swpu.data.model.EmptyClassroom
@@ -60,15 +63,15 @@ import com.qingyou.swpu.data.model.EmptyClassroomQuery
 import com.qingyou.swpu.data.model.floorSortKey
 import com.qingyou.swpu.data.net.EduException
 import com.qingyou.swpu.ui.ScreenScaffold
+import com.qingyou.swpu.ui.SessionGuard
+import com.qingyou.swpu.ui.glass.GlassDialog
 import com.qingyou.swpu.ui.settings.GroupDivider
 import com.qingyou.swpu.ui.settings.SettingsAccents
 import com.qingyou.swpu.ui.settings.SettingsCard
 import com.qingyou.swpu.ui.settings.SettingsPage
 import com.qingyou.swpu.ui.settings.SettingsSectionTitle
 import com.qingyou.swpu.ui.sync.DailySync
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
@@ -156,12 +159,27 @@ fun EmptyClassroomScreen(onBack: () -> Unit) {
     var quietNotice by remember { mutableStateOf(false) }
     var hasQueried by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<EmptyClassroom>>(emptyList()) }
+    var showFirstNotice by remember { mutableStateOf(false) }
+    var lastNetworkQueryMs by remember { mutableLongStateOf(0L) }
 
     fun loadBuildingsFor(campusId: String) {
         scope.launch {
+            val cached = EmptyClassroomCache.loadBuildings(app.cacheDir, campusId)
+            if (cached != null) {
+                if (selectedCampusId == campusId) {
+                    buildings = cached
+                    if (selectedBuildingId != null && cached.none { it.id == selectedBuildingId }) {
+                        selectedBuildingId = null
+                    }
+                }
+                return@launch
+            }
             buildingsLoading = true
             runCatching { app.client.fetchBuildings(campusId) }
                 .onSuccess { list ->
+                    if (list.isNotEmpty()) {
+                        EmptyClassroomCache.saveBuildings(app.cacheDir, campusId, list)
+                    }
                     if (selectedCampusId == campusId) {
                         buildings = list
                         if (selectedBuildingId != null && list.none { it.id == selectedBuildingId }) {
@@ -173,9 +191,31 @@ fun EmptyClassroomScreen(onBack: () -> Unit) {
         }
     }
 
-    fun executeQuery(forceDuringQuiet: Boolean = false) {
+    fun executeQuery(forceDuringQuiet: Boolean = false, isManual: Boolean = false) {
         if (selectedSections.isEmpty()) {
             error = "请至少选择一个节次"
+            return
+        }
+        val campus = selectedCampusId
+        val building = selectedBuildingId
+        val date = selectedDate
+        val sortedSections = selectedSections.sorted()
+        val cacheKey = EmptyClassroomCache.QueryCacheKey(
+            campusId = campus,
+            buildingId = building,
+            date = date,
+            sections = sortedSections,
+        )
+        val cached = EmptyClassroomCache.getCachedResult(cacheKey)
+        if (cached != null) {
+            results = cached
+            hasQueried = true
+            quietNotice = false
+            error = null
+            loading = false
+            if (isManual) {
+                Toast.makeText(ctx, "已展示 5 分钟内的缓存结果", Toast.LENGTH_SHORT).show()
+            }
             return
         }
         if (!forceDuringQuiet && DailySync.isQuietHours()) {
@@ -184,13 +224,16 @@ fun EmptyClassroomScreen(onBack: () -> Unit) {
             loading = false
             return
         }
+        val nowMs = System.currentTimeMillis()
+        if (isManual && nowMs - lastNetworkQueryMs < 3000L) {
+            Toast.makeText(ctx, "操作太快啦，请稍等几秒再查", Toast.LENGTH_SHORT).show()
+            return
+        }
+        lastNetworkQueryMs = nowMs
         quietNotice = false
         loading = true
         error = null
         val ranges = splitContiguousRanges(selectedSections)
-        val campus = selectedCampusId
-        val building = selectedBuildingId
-        val date = selectedDate
         scope.launch {
             runCatching {
                 if (ranges.size == 1) {
@@ -205,20 +248,20 @@ fun EmptyClassroomScreen(onBack: () -> Unit) {
                         ),
                     )
                 } else {
-                    val lists = coroutineScope {
-                        ranges.map { r ->
-                            async {
-                                app.client.fetchEmptyClassrooms(
-                                    EmptyClassroomQuery(
-                                        campusId = campus,
-                                        buildingId = building,
-                                        date = date,
-                                        startSection = r.first,
-                                        endSection = r.last,
-                                    ),
-                                )
-                            }
-                        }.awaitAll()
+                    val lists = mutableListOf<List<EmptyClassroom>>()
+                    for ((idx, r) in ranges.withIndex()) {
+                        if (idx > 0) delay(250)
+                        lists.add(
+                            app.client.fetchEmptyClassrooms(
+                                EmptyClassroomQuery(
+                                    campusId = campus,
+                                    buildingId = building,
+                                    date = date,
+                                    startSection = r.first,
+                                    endSection = r.last,
+                                ),
+                            ),
+                        )
                     }
                     // 多段不连续节次取交集：只有每一段都空闲的教室才保留
                     val commonNames = lists.drop(1).fold(lists.first().map { it.name }.toSet()) { acc, l ->
@@ -227,33 +270,51 @@ fun EmptyClassroomScreen(onBack: () -> Unit) {
                     lists.first().filter { it.name in commonNames }
                 }
             }.onSuccess { list ->
+                EmptyClassroomCache.putCachedResult(cacheKey, list)
                 results = list
                 hasQueried = true
                 loading = false
             }.onFailure { e ->
                 loading = false
-                error = when {
-                    DailySync.isQuietHours() -> DailySync.QUIET_HOURS_HINT
-                    e is EduException -> e.message ?: "空闲教室查询失败"
-                    else -> "网络请求异常，请检查网络或重新登录后再试"
+                if (e is EduException && e.sessionExpired) {
+                    SessionGuard.notifyExpired()
+                    error = "登录状态已失效（可能已在其他设备登录），请重新登录后重试"
+                } else {
+                    error = when {
+                        DailySync.isQuietHours() -> DailySync.QUIET_HOURS_HINT
+                        e is EduException -> e.message ?: "空闲教室查询失败"
+                        else -> "网络请求异常，请检查网络或重新登录后再试"
+                    }
                 }
             }
         }
     }
 
     LaunchedEffect(Unit) {
-        if (!DailySync.isQuietHours()) {
+        if (!app.store.loadEmptyClassroomNoticeShown()) {
+            showFirstNotice = true
+        }
+        val cachedCampuses = EmptyClassroomCache.loadCampuses(app.cacheDir)
+        if (cachedCampuses != null) {
+            campuses = cachedCampuses
+            if (cachedCampuses.none { it.id == selectedCampusId }) {
+                selectedCampusId = cachedCampuses.first().id
+            }
+        } else if (!DailySync.isQuietHours()) {
             runCatching { app.client.fetchCampuses() }
                 .onSuccess { fetched ->
                     if (fetched.isNotEmpty()) {
+                        EmptyClassroomCache.saveCampuses(app.cacheDir, fetched)
                         campuses = fetched
                         if (fetched.none { it.id == selectedCampusId }) {
                             selectedCampusId = fetched.first().id
                         }
                     }
                 }
-            loadBuildingsFor(selectedCampusId)
-            executeQuery(forceDuringQuiet = false)
+        }
+        loadBuildingsFor(selectedCampusId)
+        if (!DailySync.isQuietHours()) {
+            executeQuery(forceDuringQuiet = false, isManual = false)
         } else {
             quietNotice = true
         }
@@ -277,7 +338,28 @@ fun EmptyClassroomScreen(onBack: () -> Unit) {
         String.format("%04d年%02d月%02d日 周%s", selectedDate.year, selectedDate.monthValue, selectedDate.dayOfMonth, wk)
     }
 
-    ScreenScaffold(hideBottomBar = true, opaqueBackdrop = false) {
+    ScreenScaffold(
+        hideBottomBar = true,
+        opaqueBackdrop = false,
+        overlay = {
+            GlassDialog(
+                visible = showFirstNotice,
+                onDismissRequest = {
+                    showFirstNotice = false
+                    app.store.saveEmptyClassroomNoticeShown(true)
+                },
+                title = "空闲教室查询说明",
+                textString = "1. 西南石油大学教务服务器每晚约 00:00–06:00 会进行夜间维护并关闭访问，该时段无法查询空闲教室。\n\n" +
+                    "2. 为减轻学校服务器负担，同一条件 5 分钟内将自动复用本地缓存结果，请勿短时间频繁刷新。",
+                confirmText = "知道了",
+                onConfirm = {
+                    showFirstNotice = false
+                    app.store.saveEmptyClassroomNoticeShown(true)
+                },
+                dismissText = null,
+            )
+        },
+    ) {
         SettingsPage(title = "空闲教室查询", onBack = onBack, allowWallpaper = true) {
             Spacer(Modifier.height(8.dp))
             SettingsSectionTitle("筛选条件", onWallpaper = true)
@@ -302,7 +384,10 @@ fun EmptyClassroomScreen(onBack: () -> Unit) {
                                             selectedBuildingId = null
                                             buildings = emptyList()
                                             loadBuildingsFor(campus.id)
-                                            executeQuery(forceDuringQuiet = DailySync.isQuietHours())
+                                            executeQuery(
+                                                forceDuringQuiet = DailySync.isQuietHours(),
+                                                isManual = false,
+                                            )
                                         }
                                     },
                                 )
@@ -440,7 +525,7 @@ fun EmptyClassroomScreen(onBack: () -> Unit) {
 
                     // 查询按钮
                     Button(
-                        onClick = { executeQuery(forceDuringQuiet = true) },
+                        onClick = { executeQuery(forceDuringQuiet = true, isManual = true) },
                         enabled = !loading,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -502,7 +587,7 @@ fun EmptyClassroomScreen(onBack: () -> Unit) {
                         Spacer(Modifier.height(8.dp))
                         Text(error!!, fontSize = 13.5.sp, color = scheme.error)
                         Spacer(Modifier.height(12.dp))
-                        FilledTonalButton(onClick = { executeQuery(forceDuringQuiet = true) }) {
+                        FilledTonalButton(onClick = { executeQuery(forceDuringQuiet = true, isManual = true) }) {
                             Text("重试")
                         }
                     }

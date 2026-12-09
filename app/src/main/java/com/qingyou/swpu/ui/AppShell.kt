@@ -72,6 +72,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
+import com.qingyou.swpu.ui.glass.GlassDialog
 import com.qingyou.swpu.ui.glass.Haptics
 import com.qingyou.swpu.ui.wallpaper.Wallpaper
 import com.qingyou.swpu.ui.glass.LocalAppBackdrop
@@ -256,6 +257,7 @@ fun AppScreen(
     onOpenTools: () -> Unit = {},
     onOpenCalendar: () -> Unit = {},
     onOpenNews: () -> Unit = {},
+    onRelogin: () -> Unit = {},
     bottomBarSuppressed: Boolean = false,
     /** 覆盖页打开时的侧栏高亮项（如设置页高亮「设置」）；null = 跟随 [selectedIndex] */
     railSelectedIndex: Int? = null,
@@ -594,6 +596,21 @@ fun AppScreen(
                     onOpenTools = onOpenTools,
                     onOpenCalendar = onOpenCalendar,
                     onOpenNews = onOpenNews,
+                )
+                GlassDialog(
+                    visible = SessionGuard.expiredPrompt.value,
+                    onDismissRequest = { SessionGuard.clear() },
+                    title = "登录已失效，请重新登录",
+                    textString = "西南石油大学本科教学服务平台不支持同一账号在多台设备同时在线。" +
+                        "如果你刚才在电脑浏览器或其他设备登录了教务系统，本机登录态会被自动挤下线。\n\n" +
+                        "重新登录即可恢复同步课表、考试、成绩与查询空闲教室，本机已缓存的数据不会丢失。",
+                    confirmText = "去重新登录",
+                    onConfirm = {
+                        SessionGuard.clear()
+                        onRelogin()
+                    },
+                    dismissText = "稍后",
+                    onDismiss = { SessionGuard.clear() },
                 )
             }
             // 玻璃底栏（单实例，不随页面切换重建）：Miuix GlassNavigationBar，

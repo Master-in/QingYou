@@ -55,6 +55,7 @@ class SettingsStore(private val context: Context) : SemesterCache {
         val tabletUi = booleanPreferencesKey("tablet_ui")
         val lastSyncDay = stringPreferencesKey("last_sync_day")
         val splashAd = booleanPreferencesKey("splash_ad")
+        val emptyClassroomNoticeShown = booleanPreferencesKey("empty_classroom_notice_shown")
     }
 
     /** 有效学期缓存有效期（毫秒）。 */
@@ -265,4 +266,7 @@ class SettingsStore(private val context: Context) : SemesterCache {
 
     fun loadSplashAd(): Boolean = readBool(K.splashAd, false)
     fun saveSplashAd(value: Boolean) = writeBool(K.splashAd, value)
+
+    fun loadEmptyClassroomNoticeShown(): Boolean = readBool(K.emptyClassroomNoticeShown, false)
+    fun saveEmptyClassroomNoticeShown(value: Boolean) = writeBool(K.emptyClassroomNoticeShown, value)
 }
