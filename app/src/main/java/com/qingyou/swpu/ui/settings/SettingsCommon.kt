@@ -1,5 +1,6 @@
 package com.qingyou.swpu.ui.settings
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -86,11 +87,13 @@ internal fun SettingsPage(
     onBack: () -> Unit,
     expandable: Boolean = false,
     showBack: Boolean? = null,
+    allowWallpaper: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val embedded = LocalSettingsEmbedded.current
     val showBackButton = showBack ?: !embedded
-    val pageBase = settingsPageBase()
+    val pageBase = if (allowWallpaper) com.qingyou.swpu.ui.theme.appPageBase() else settingsPageBase()
+    val showWallpaper = allowWallpaper && Wallpaper.shownGlobally
     val expandableNow = expandable && !embedded
     val density = LocalDensity.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -106,21 +109,27 @@ internal fun SettingsPage(
     val headerTopPad = if (expandableNow) with(density) { headerPx.toDp() } else collapsedTopPad
     val contentBackdrop = rememberLayerBackdrop()
     val bgBaseColor = rememberUpdatedState(pageBase)
-    // 设置族是滑入覆盖页：SlideOverShell 不透明，页内透不出壁纸；顶带若采样壁纸
-    // 就会在页顶拉出一条亮壁纸带（与下方页面底色断层）。这里顶层只采样页面底色。
+    val bgWallpaper = rememberUpdatedState(
+        if (showWallpaper) {
+            Wallpaper.displayBitmap.value ?: Wallpaper.bitmap.value
+        } else {
+            null
+        },
+    )
+    // 设置页恒铺实底（wallpaper=null），工具箱与子页在开启全局壁纸时透出同一张壁纸与压暗层。
     val windowSizePx = LocalWindowInfo.current.containerSize
     val pageBackground = remember(windowSizePx) {
         PageBackgroundBackdrop(
             windowSizePx = windowSizePx,
             baseColor = { bgBaseColor.value },
-            wallpaper = { null },
+            wallpaper = { bgWallpaper.value },
             dim = { Wallpaper.dim.value },
         )
     }
     val barBackdrop = remember(pageBackground, contentBackdrop) {
         KyantMiuixBackdrop(LayeredBackdrop(pageBackground, contentBackdrop))
     }
-    val bandColor = pageBase
+    val bandColor = if (showWallpaper) Wallpaper.effectiveBackdropColor(pageBase) else pageBase
     val bandBrush = remember(bandColor) {
         GlassTopAppBarDefaults.bandBrush(bandColor.copy(alpha = 0.30f))
     }
@@ -137,8 +146,13 @@ internal fun SettingsPage(
     }
     val scrollBehavior = MiuixScrollBehavior()
     val scrollState = rememberScrollState()
+    val backTint = if (showWallpaper) {
+        Wallpaper.adaptiveInk(MiuixTheme.colorScheme.onSurface)
+    } else {
+        MiuixTheme.colorScheme.onSurface
+    }
 
-    Box(Modifier.fillMaxSize().background(pageBase)) {
+    Box(Modifier.fillMaxSize().background(if (showWallpaper) Color.Transparent else pageBase)) {
         Column(
             Modifier
                 .fillMaxSize()
@@ -190,7 +204,7 @@ internal fun SettingsPage(
                             Icon(
                                 MiuixIcons.Symbol.ChevronBackward.toImageVector(),
                                 "返回",
-                                tint = MiuixTheme.colorScheme.onSurface,
+                                tint = backTint,
                             )
                         }
                     }
@@ -200,16 +214,28 @@ internal fun SettingsPage(
     }
 }
 
+/** 计算适配壁纸的卡片底色：在开启全局壁纸时略带通透感，保证底下文字和边界仍清晰可读。 */
+@Composable
+internal fun wallpaperAwareCardColor(transparentForWallpaper: Boolean): Color {
+    val base = settingsCardBase()
+    return if (transparentForWallpaper && Wallpaper.shownGlobally) {
+        base.copy(alpha = if (isSystemInDarkTheme()) 0.78f else 0.86f)
+    } else {
+        base
+    }
+}
+
 /** 设置分组卡：近白（浅色）/ 一档浮起（深色），不走 Miuix surfaceContainer 映射。 */
 @Composable
 internal fun SettingsCard(
     modifier: Modifier = Modifier,
+    transparentForWallpaper: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Card(
         modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp),
         colors = CardDefaults.defaultColors(
-            color = settingsCardBase(),
+            color = wallpaperAwareCardColor(transparentForWallpaper),
             contentColor = MaterialTheme.colorScheme.onSurface,
         ),
         content = content,
@@ -218,11 +244,20 @@ internal fun SettingsCard(
 
 /** 小节标题：左缘对齐卡片行的图标列（页边距 16 + 卡片内边距 16）。 */
 @Composable
-internal fun SettingsSectionTitle(text: String) {
-    SmallTitle(
-        text = text,
-        insideMargin = PaddingValues(start = 32.dp, top = 8.dp, bottom = 8.dp),
-    )
+internal fun SettingsSectionTitle(text: String, onWallpaper: Boolean = false) {
+    if (onWallpaper && Wallpaper.shownGlobally) {
+        androidx.compose.material3.Text(
+            text = text,
+            style = MiuixTheme.textStyles.footnote1,
+            color = Wallpaper.adaptiveInk(MiuixTheme.colorScheme.onBackgroundVariant, variant = true),
+            modifier = Modifier.padding(start = 32.dp, top = 8.dp, bottom = 8.dp),
+        )
+    } else {
+        SmallTitle(
+            text = text,
+            insideMargin = PaddingValues(start = 32.dp, top = 8.dp, bottom = 8.dp),
+        )
+    }
 }
 
 /** 设置入口图标底色（叠色底板）：固定色板，不随深浅模式变化。 */

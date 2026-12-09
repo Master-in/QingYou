@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -58,11 +59,13 @@ import com.qingyou.swpu.data.model.NewsItem
 import com.qingyou.swpu.ui.ScreenScaffold
 import com.qingyou.swpu.ui.glass.GlassTopBar
 import com.qingyou.swpu.ui.glass.KyantMiuixBackdrop
+import com.qingyou.swpu.ui.glass.LocalPageBackgroundBackdrop
 import com.qingyou.swpu.ui.settings.GroupDivider
 import com.qingyou.swpu.ui.settings.SettingsCard
 import com.qingyou.swpu.ui.settings.SettingsPage
 import com.qingyou.swpu.ui.settings.SettingsSectionTitle
 import com.qingyou.swpu.ui.theme.appPageBase
+import com.qingyou.swpu.ui.wallpaper.Wallpaper
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.launch
@@ -165,27 +168,34 @@ fun DeanNewsScreen(onBack: () -> Unit) {
     }
 
     val scheme = MaterialTheme.colorScheme
-    val segBg = rememberLayerBackdrop()
-    val segBackdrop = remember(segBg) { KyantMiuixBackdrop(segBg) }
-    ScreenScaffold(hideBottomBar = true) {
+    val pageBase = appPageBase()
+    val pageBackground = LocalPageBackgroundBackdrop.current
+    val fallbackLayer = rememberLayerBackdrop()
+    val segBackdrop = remember(pageBackground, fallbackLayer) {
+        KyantMiuixBackdrop(pageBackground ?: fallbackLayer)
+    }
+    val showWp = Wallpaper.shownGlobally
+    val barInk = Wallpaper.adaptiveInk(scheme.onSurface)
+    val subInk = Wallpaper.adaptiveInk(scheme.onSurfaceVariant, variant = true)
+    ScreenScaffold(hideBottomBar = true, opaqueBackdrop = false) {
         Box(
             Modifier
                 .fillMaxSize()
-                .background(appPageBase()),
+                .background(Wallpaper.pageBase(pageBase)),
         ) {
-            Box(Modifier.fillMaxSize().layerBackdrop(segBg))
             Column(Modifier.fillMaxSize()) {
                 GlassTopBar(
                     title = "教务处通知",
-                    backgroundColor = appPageBase(),
+                    backgroundColor = Wallpaper.pageBase(pageBase),
+                    contentColor = barInk,
                     leading = {
                         IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = barInk)
                         }
                     },
                     trailing = {
                         IconButton(onClick = { loadCategory(category, force = true) }) {
-                            Icon(Icons.Filled.Refresh, "刷新")
+                            Icon(Icons.Filled.Refresh, "刷新", tint = barInk)
                         }
                     },
                 )
@@ -200,7 +210,7 @@ fun DeanNewsScreen(onBack: () -> Unit) {
                         selectedIndex = category.ordinal,
                         onSelect = { idx -> category = NewsCategory.entries[idx] },
                         backdrop = segBackdrop,
-                        surfaceAlpha = 0f,
+                        surfaceAlpha = if (showWp) 0.14f else 0f,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -213,7 +223,7 @@ fun DeanNewsScreen(onBack: () -> Unit) {
                     ) {
                         CircularProgressIndicator()
                         Spacer(Modifier.height(14.dp))
-                        Text("正在加载教务处${category.label}…", color = scheme.onSurfaceVariant)
+                        Text("正在加载教务处${category.label}…", color = subInk)
                     }
                     error != null && items.isEmpty() -> Column(
                         Modifier
@@ -223,7 +233,7 @@ fun DeanNewsScreen(onBack: () -> Unit) {
                     ) {
                         Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(44.dp), tint = scheme.error)
                         Spacer(Modifier.height(10.dp))
-                        Text(error!!, color = scheme.onSurfaceVariant, fontSize = 14.sp)
+                        Text(error!!, color = subInk, fontSize = 14.sp)
                         Spacer(Modifier.height(14.dp))
                         FilledTonalButton(onClick = { loadCategory(category, force = true) }) {
                             Text("重试")
@@ -233,9 +243,9 @@ fun DeanNewsScreen(onBack: () -> Unit) {
                         Modifier.align(Alignment.Center),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Icon(Icons.Outlined.Campaign, null, Modifier.size(44.dp), tint = scheme.outline)
+                        Icon(Icons.Outlined.Campaign, null, Modifier.size(44.dp), tint = subInk)
                         Spacer(Modifier.height(10.dp))
-                        Text("暂无内容", color = scheme.onSurfaceVariant)
+                        Text("暂无内容", color = subInk)
                     }
                     else -> LazyColumn(
                         Modifier.fillMaxSize(),
@@ -243,7 +253,7 @@ fun DeanNewsScreen(onBack: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         item {
-                            SettingsCard {
+                            SettingsCard(transparentForWallpaper = true) {
                                 items.forEachIndexed { idx, item ->
                                     if (idx > 0) GroupDivider()
                                     Row(
@@ -303,10 +313,10 @@ private fun DeanArticleDetailScreen(
     onOpenUrl: (String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    ScreenScaffold(hideBottomBar = true) {
-        SettingsPage(title = item.category.label, onBack = onBack) {
+    ScreenScaffold(hideBottomBar = true, opaqueBackdrop = false) {
+        SettingsPage(title = item.category.label, onBack = onBack, allowWallpaper = true) {
             Spacer(Modifier.height(8.dp))
-            SettingsCard {
+            SettingsCard(transparentForWallpaper = true) {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                     Text(
                         detail?.title ?: item.title,
@@ -349,7 +359,7 @@ private fun DeanArticleDetailScreen(
                 ) {
                     CircularProgressIndicator()
                 }
-                error != null -> SettingsCard {
+                error != null -> SettingsCard(transparentForWallpaper = true) {
                     Column(
                         Modifier.fillMaxWidth().padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -360,24 +370,26 @@ private fun DeanArticleDetailScreen(
                     }
                 }
                 detail != null -> {
-                    SettingsCard {
+                    SettingsCard(transparentForWallpaper = true) {
                         Column(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(16.dp),
                         ) {
-                            Text(
-                                detail.contentText,
-                                fontSize = 14.5.sp,
-                                lineHeight = 23.sp,
-                                color = scheme.onSurface,
-                            )
+                            SelectionContainer {
+                                Text(
+                                    detail.contentText,
+                                    fontSize = 14.5.sp,
+                                    lineHeight = 23.sp,
+                                    color = scheme.onSurface,
+                                )
+                            }
                         }
                     }
                     if (detail.attachments.isNotEmpty()) {
                         Spacer(Modifier.height(14.dp))
-                        SettingsSectionTitle("相关附件（点击下载/打开）")
-                        SettingsCard {
+                        SettingsSectionTitle("相关附件（点击下载/打开）", onWallpaper = true)
+                        SettingsCard(transparentForWallpaper = true) {
                             detail.attachments.forEachIndexed { idx, att ->
                                 if (idx > 0) GroupDivider()
                                 Row(

@@ -1,5 +1,9 @@
 package com.qingyou.swpu.data.net
 
+import com.qingyou.swpu.data.model.BuildingOption
+import com.qingyou.swpu.data.model.CampusOption
+import com.qingyou.swpu.data.model.EmptyClassroom
+import com.qingyou.swpu.data.model.EmptyClassroomQuery
 import com.qingyou.swpu.data.model.ExamRecord
 import com.qingyou.swpu.data.model.GradeRecord
 import com.qingyou.swpu.data.model.OfficialGpa
@@ -72,6 +76,15 @@ interface EduClient {
 
     /** 拉取教务系统统计的官方 GPA（失败返回 null，不阻塞成绩展示）。 */
     suspend fun fetchOfficialGpa(semesterCode: String = "*"): OfficialGpa?
+
+    /** 获取校区列表（用于空闲教室查询）。 */
+    suspend fun fetchCampuses(): List<CampusOption> = emptyList()
+
+    /** 获取指定校区的教学楼列表。 */
+    suspend fun fetchBuildings(campusId: String): List<BuildingOption> = emptyList()
+
+    /** 按日期与连续节次查询空闲教室。 */
+    suspend fun fetchEmptyClassrooms(query: EmptyClassroomQuery): List<EmptyClassroom> = emptyList()
 
     /** 按时间倒序整理学期列表。 */
     fun sortSemesters(semesters: List<Semester>): List<Semester> =

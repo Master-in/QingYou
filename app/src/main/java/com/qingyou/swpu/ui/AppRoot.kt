@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.qingyou.swpu.QingYouApplication
+import com.qingyou.swpu.data.cache.EmptyClassroomCache
 import com.qingyou.swpu.ui.exams.ExamPageCache
 import com.qingyou.swpu.CrashGuard
 import com.qingyou.swpu.ui.glass.GlassDialog
@@ -116,6 +117,7 @@ fun AppRoot() {
             !loggedIn -> LoginScreen(
                 hint = reloginHint,
                 onLoggedIn = {
+                    SessionGuard.clear()
                     reloginHint = null
                     loggedIn = true
                 },
@@ -123,11 +125,13 @@ fun AppRoot() {
             else -> MainTabs(
                 onLogout = {
                     // 退出登录：彻底清除本机加密会话 Cookie、本地课表/考试/成绩缓存与页面状态
+                    SessionGuard.clear()
                     DailySync.cancel()
                     CoroutineScope(Dispatchers.IO).launch {
                         runCatching { app.client.logout() }
                         runCatching { app.cache.clear() }
                     }
+                    EmptyClassroomCache.clear(app.cacheDir)
                     app.cookieStore.clearAll()
                     SchedulePageCache.reset()
                     ExamPageCache.reset()
@@ -135,9 +139,10 @@ fun AppRoot() {
                 },
                 onRelogin = {
                     // 会话失效：不动本地缓存，只把用户送回登录页刷新会话
+                    SessionGuard.clear()
                     DailySync.cancel()
                     SchedulePageCache.errorState.value = null
-                    reloginHint = "教务系统会话已失效，请重新登录"
+                    reloginHint = "教务平台不支持多设备同时在线，若在其他设备登录会顶掉本机状态，请重新登录"
                     loggedIn = false
                 },
                 openSettingsRequest = openSettingsRequest,

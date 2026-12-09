@@ -3,11 +3,14 @@ package com.qingyou.swpu.ui.wallpaper
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.lerp
@@ -36,10 +39,12 @@ import kotlinx.coroutines.withContext
  */
 object Wallpaper {
 
-    /** 落地长边上限：再高对「全屏 + 压暗遮罩」的观感无收益，却把解码位图按比例推大。 */
-    private const val MAX_EDGE = 1920
-    private const val JPEG_QUALITY = 85
-    private const val FILE_NAME = "wallpaper.jpg"
+    /** 裁切输出长边安全上限（4K 级别，兼顾原图清晰度与内存安全）。 */
+    private const val MAX_EDGE = 3840
+    private const val PREVIEW_MAX_EDGE = 2048
+    private const val FILE_NAME = "wallpaper.png"
+    private const val LEGACY_FILE_NAME = "wallpaper.jpg"
+    private const val SOURCE_FILE_NAME = "wallpaper_source.bin"
     private const val SAVE_DEBOUNCE_MS = 250L
 
     /** 取色采样边长（逐像素求均值只在 16×16 上做）。 */
@@ -91,6 +96,22 @@ object Wallpaper {
     val shownGlobally: Boolean get() = shown && global.value
 
     fun file(ctx: Context): File = File(ctx.filesDir, FILE_NAME)
+
+    fun sourceFile(ctx: Context): File = File(ctx.filesDir, SOURCE_FILE_NAME)
+
+    fun hasSource(ctx: Context): Boolean =
+        sourceFile(ctx).exists() || file(ctx).exists() || File(ctx.filesDir, LEGACY_FILE_NAME).exists()
+
+    private fun existingDisplayFile(ctx: Context): File? = when {
+        file(ctx).exists() -> file(ctx)
+        File(ctx.filesDir, LEGACY_FILE_NAME).exists() -> File(ctx.filesDir, LEGACY_FILE_NAME)
+        else -> null
+    }
+
+    private fun existingSourceFile(ctx: Context): File? = when {
+        sourceFile(ctx).exists() -> sourceFile(ctx)
+        else -> existingDisplayFile(ctx)
+    }
 
     /**
      * 整屏铺底（页面根 / 顶栏底色）在全局壁纸期间让位给背板壁纸，其余情况原样返回。
@@ -263,8 +284,8 @@ object Wallpaper {
     }
 
     private suspend fun decodeInPlace(ctx: Context) = withContext(Dispatchers.IO) {
-        val f = file(ctx)
-        if (!f.exists()) {
+        val f = existingDisplayFile(ctx)
+        if (f == null) {
             // 文件被清理（如「清除数据」外的手动删档）：开关跟着落回，避免设置页显示开着却无图
             enabled.value = false
             bitmap.value = null
@@ -274,7 +295,7 @@ object Wallpaper {
             fallbackThemeIfFollowingWallpaper(ctx)
             return@withContext
         }
-        val bmp = runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+        val bmp = decodeOrientedBitmap(f, MAX_EDGE)
         if (bmp == null) {
             enabled.value = false
             bitmap.value = null
@@ -291,47 +312,158 @@ object Wallpaper {
         }
     }
 
-    /**
-     * 把选中的图片复制进 filesDir（降采样 + 重编码），成功后立即刷新显示。
-     * 返回 null 表示成功，否则是可直接 Toast 的原因。
-     */
-    suspend fun import(ctx: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
+    /** 读取本地图片文件（自动纠正 EXIF 旋转，按 [maxEdge] 安全限制长边）。 */
+    private fun decodeOrientedBitmap(f: File, maxEdge: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        runCatching {
-            ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        }
+        runCatching { BitmapFactory.decodeFile(f.absolutePath, bounds) }
         val longEdge = max(bounds.outWidth, bounds.outHeight)
-        if (longEdge <= 0) return@withContext "所选图片无法解析"
+        if (longEdge <= 0) return null
 
         var sample = 1
-        while (longEdge / (sample * 2) >= MAX_EDGE) sample *= 2
-        val decoded = runCatching {
-            ctx.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-            }
-        }.getOrNull() ?: return@withContext "所选图片解码失败"
+        while (longEdge / (sample * 2) >= maxEdge) sample *= 2
+        val raw = runCatching {
+            BitmapFactory.decodeFile(
+                f.absolutePath,
+                BitmapFactory.Options().apply { inSampleSize = sample },
+            )
+        }.getOrNull() ?: return null
 
-        val sized = if (max(decoded.width, decoded.height) > MAX_EDGE) {
-            val k = MAX_EDGE.toFloat() / max(decoded.width, decoded.height)
-            Bitmap.createScaledBitmap(
-                decoded,
-                (decoded.width * k).roundToInt().coerceAtLeast(1),
-                (decoded.height * k).roundToInt().coerceAtLeast(1),
-                true,
-            ).also { if (it !== decoded) decoded.recycle() }
+        val orientation = runCatching {
+            ExifInterface(f.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        val matrix = Matrix().apply {
+            when (orientation) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> postRotate(90f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> postRotate(180f)
+                ExifInterface.ORIENTATION_ROTATE_270 -> postRotate(270f)
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> postScale(-1f, 1f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> postScale(1f, -1f)
+                ExifInterface.ORIENTATION_TRANSPOSE -> {
+                    postRotate(90f)
+                    postScale(-1f, 1f)
+                }
+                ExifInterface.ORIENTATION_TRANSVERSE -> {
+                    postRotate(270f)
+                    postScale(-1f, 1f)
+                }
+            }
+        }
+        val oriented = if (!matrix.isIdentity) {
+            runCatching {
+                Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+                    .also { if (it !== raw) raw.recycle() }
+            }.getOrDefault(raw)
         } else {
-            decoded
+            raw
+        }
+
+        return if (max(oriented.width, oriented.height) > maxEdge) {
+            val k = maxEdge.toFloat() / max(oriented.width, oriented.height)
+            Bitmap.createScaledBitmap(
+                oriented,
+                (oriented.width * k).roundToInt().coerceAtLeast(1),
+                (oriented.height * k).roundToInt().coerceAtLeast(1),
+                true,
+            ).also { if (it !== oriented) oriented.recycle() }
+        } else {
+            oriented
+        }
+    }
+
+    /**
+     * 把相册选中的原始图片文件无损拷入私有目录，并解码一份预览图供裁切/取景使用。
+     * 失败返回 null。
+     */
+    suspend fun saveSourceFromUri(ctx: Context, uri: Uri): ImageBitmap? = withContext(Dispatchers.IO) {
+        val tmp = File(ctx.filesDir, "$SOURCE_FILE_NAME.tmp")
+        val copied = runCatching {
+            ctx.contentResolver.openInputStream(uri)?.use { input ->
+                tmp.outputStream().use { out -> input.copyTo(out) }
+                true
+            } ?: false
+        }.getOrDefault(false)
+        if (!copied) {
+            tmp.delete()
+            return@withContext null
+        }
+        val preview = decodeOrientedBitmap(tmp, PREVIEW_MAX_EDGE)
+        if (preview == null) {
+            tmp.delete()
+            return@withContext null
+        }
+        val dst = sourceFile(ctx)
+        dst.delete()
+        if (!tmp.renameTo(dst)) {
+            tmp.delete()
+            preview.recycle()
+            return@withContext null
+        }
+        preview.asImageBitmap()
+    }
+
+    /** 从本机保存的原图（或已裁切壁纸）加载预览位图以重新调整位置。 */
+    suspend fun loadSourcePreview(ctx: Context): ImageBitmap? = withContext(Dispatchers.IO) {
+        val f = existingSourceFile(ctx) ?: return@withContext null
+        decodeOrientedBitmap(f, PREVIEW_MAX_EDGE)?.asImageBitmap()
+    }
+
+    /**
+     * 按归一化取景范围 `(left..right, top..bottom)` 从原图无损裁切并保存为 PNG。
+     * 返回 null 表示成功，否则是错误信息。
+     */
+    suspend fun cropAndSaveFromSource(
+        ctx: Context,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+    ): String? = withContext(Dispatchers.IO) {
+        val srcFile = existingSourceFile(ctx) ?: return@withContext "未找到壁纸原图"
+        val src = decodeOrientedBitmap(srcFile, MAX_EDGE) ?: return@withContext "壁纸原图解码失败"
+
+        val l = left.coerceIn(0f, 1f)
+        val t = top.coerceIn(0f, 1f)
+        val r = right.coerceIn(0f, 1f)
+        val b = bottom.coerceIn(0f, 1f)
+        val x = (l * src.width).roundToInt().coerceIn(0, (src.width - 1).coerceAtLeast(0))
+        val y = (t * src.height).roundToInt().coerceIn(0, (src.height - 1).coerceAtLeast(0))
+        val cropW = ((r * src.width).roundToInt() - x).coerceIn(1, (src.width - x).coerceAtLeast(1))
+        val cropH = ((b * src.height).roundToInt() - y).coerceIn(1, (src.height - y).coerceAtLeast(1))
+
+        val cropped = runCatching {
+            Bitmap.createBitmap(src, x, y, cropW, cropH)
+        }.getOrElse {
+            src.recycle()
+            return@withContext "壁纸裁切失败"
+        }
+        if (cropped !== src) src.recycle()
+
+        val sized = if (max(cropped.width, cropped.height) > MAX_EDGE) {
+            val k = MAX_EDGE.toFloat() / max(cropped.width, cropped.height)
+            Bitmap.createScaledBitmap(
+                cropped,
+                (cropped.width * k).roundToInt().coerceAtLeast(1),
+                (cropped.height * k).roundToInt().coerceAtLeast(1),
+                true,
+            ).also { if (it !== cropped) cropped.recycle() }
+        } else {
+            cropped
         }
 
         val tmp = File(ctx.filesDir, "$FILE_NAME.tmp")
-        val compressed = runCatching {
-            tmp.outputStream().use { sized.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }
+        val saved = runCatching {
+            tmp.outputStream().use { sized.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }.getOrDefault(false)
-        if (!compressed) {
+        if (!saved) {
             tmp.delete()
             return@withContext "壁纸保存失败"
         }
         file(ctx).delete()
+        File(ctx.filesDir, LEGACY_FILE_NAME).delete()
         if (!tmp.renameTo(file(ctx))) {
             tmp.delete()
             return@withContext "壁纸保存失败"
@@ -341,9 +473,16 @@ object Wallpaper {
         bitmap.value = image
         displayBitmap.value = image
         scheduleDisplayRebuild(ctx, immediate = true)
-        // 切换壁纸：自动切到「跟随壁纸」（用户之后仍可手动改）
         applyThemeModeAsync(ctx, ThemeMode.FOLLOW_WALLPAPER)
         null
+    }
+
+    /**
+     * 兼容旧入口：把选中的图片整张保留原图并按屏幕等效比例直接保存。
+     */
+    suspend fun import(ctx: Context, uri: Uri): String? {
+        if (saveSourceFromUri(ctx, uri) == null) return "所选图片无法解析或解码失败"
+        return cropAndSaveFromSource(ctx, 0f, 0f, 1f, 1f)
     }
 
     /** 开关/强度/范围写穿：设置页调用，UI 侧立即重组。 */
@@ -482,7 +621,10 @@ object Wallpaper {
         dimSaveJob?.cancel()
         blurSaveJob?.cancel()
         runCatching { file(ctx).delete() }
+        runCatching { sourceFile(ctx).delete() }
+        runCatching { File(ctx.filesDir, LEGACY_FILE_NAME).delete() }
         bitmap.value = null
+        displayBitmap.value = null
         avgColor.value = Color.Unspecified
         bottomColor.value = Color.Unspecified
         setEnabled(ctx, false)

@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.ViewTimeline
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -50,9 +52,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.LayerOutsets
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -68,6 +72,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
+import com.qingyou.swpu.ui.glass.GlassDialog
 import com.qingyou.swpu.ui.glass.Haptics
 import com.qingyou.swpu.ui.wallpaper.Wallpaper
 import com.qingyou.swpu.ui.glass.LocalAppBackdrop
@@ -140,6 +145,8 @@ class PageHost(
     val moreAnchor: GlassPopupAnchor = GlassPopupAnchor(),
 ) {
     var hideBottomBar: Boolean by mutableStateOf(false)
+    /** 覆盖页在宽屏下是否铺不透明纯底（设置页 true；工具箱及子页 false，允许透出全局壁纸） */
+    var opaqueBackdrop: Boolean by mutableStateOf(true)
     /** 玻璃对话框显示期间临时隐藏底栏（压暗层不覆盖玻璃浮层，直接退场更干净） */
     var dialogActive: Boolean by mutableStateOf(false)
 
@@ -198,6 +205,7 @@ val LocalNavRailTitleAlpha = compositionLocalOf<() -> Float> { { 1f } }
 fun ScreenScaffold(
     overlay: @Composable () -> Unit = {},
     hideBottomBar: Boolean = false,
+    opaqueBackdrop: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val host = LocalPageHost.current
@@ -207,6 +215,7 @@ fun ScreenScaffold(
     SideEffect {
         if (!suppressed) {
             host.hideBottomBar = hideBottomBar
+            host.opaqueBackdrop = opaqueBackdrop
             host.putOverlay(overlayOwner, overlay)
         } else {
             host.putOverlay(overlayOwner, null)
@@ -248,6 +257,7 @@ fun AppScreen(
     onOpenTools: () -> Unit = {},
     onOpenCalendar: () -> Unit = {},
     onOpenNews: () -> Unit = {},
+    onRelogin: () -> Unit = {},
     bottomBarSuppressed: Boolean = false,
     /** 覆盖页打开时的侧栏高亮项（如设置页高亮「设置」）；null = 跟随 [selectedIndex] */
     railSelectedIndex: Int? = null,
@@ -421,7 +431,7 @@ fun AppScreen(
                 // 只有内容避让（Nexio 同款）——侧栏展开/收起时露出的区域与页面同色，不突兀。
                 // 只在侧栏在场（平板形态）时铺实底：手机布局的覆盖页靠页面自身实底，
                 // 若这里按 hideBottomBar 立即盖底，覆盖页滑动进出期间壁纸会被整屏瞬隐/回弹。
-                if (host.hideBottomBar && railVisible) {
+                if (host.hideBottomBar && railVisible && host.opaqueBackdrop) {
                     Box(Modifier.fillMaxSize().background(chromePageBase))
                 }
     // 顶栏已合并进页面 body（GlassTopBar 页内常驻），body 恒全屏：
@@ -489,8 +499,8 @@ fun AppScreen(
                     },
                     // 覆盖页（设置/工具箱）统一不显示背景：喂纯基色采样 + 页面基色实底材质，
                     // 不折射背景、与页面同底；普通页面仍采样实时内容（玻璃折射）。
-                    backdrop = if (host.hideBottomBar) chromeSolidMiui else miuixBackdrop,
-                    material = if (host.hideBottomBar) {
+                    backdrop = if (host.hideBottomBar && host.opaqueBackdrop) chromeSolidMiui else miuixBackdrop,
+                    material = if (host.hideBottomBar && host.opaqueBackdrop) {
                         solidRailMaterial
                     } else {
                         GlassNavigationRailDefaults.material()
@@ -587,6 +597,21 @@ fun AppScreen(
                     onOpenCalendar = onOpenCalendar,
                     onOpenNews = onOpenNews,
                 )
+                GlassDialog(
+                    visible = SessionGuard.expiredPrompt.value,
+                    onDismissRequest = { SessionGuard.clear() },
+                    title = "登录已失效，请重新登录",
+                    textString = "西南石油大学本科教学服务平台不支持同一账号在多台设备同时在线。" +
+                        "如果你刚才在电脑浏览器或其他设备登录了教务系统，本机登录态会被自动挤下线。\n\n" +
+                        "重新登录即可恢复同步课表、考试、成绩与查询空闲教室，本机已缓存的数据不会丢失。",
+                    confirmText = "去重新登录",
+                    onConfirm = {
+                        SessionGuard.clear()
+                        onRelogin()
+                    },
+                    dismissText = "稍后",
+                    onDismiss = { SessionGuard.clear() },
+                )
             }
             // 玻璃底栏（单实例，不随页面切换重建）：Miuix GlassNavigationBar，
             // 排版对齐 Nexio——居中「胶囊 + 间距 + 圆钮」组，单 tab 占屏 0.21，
@@ -600,6 +625,15 @@ fun AppScreen(
                 val barWidth = (maxWidth * 0.62f + actionGap + searchSize).coerceAtMost(maxWidth - 24.dp)
                 val barVisible = !host.hideBottomBar && !host.dialogActive && !bottomBarSuppressed &&
                     selectedIndex in items.indices
+                // 课表页（selectedIndex == 0）默认把底栏收成右下角「三」圆钮，避免遮挡 10-12 节晚课；
+                // 点击圆钮弹性展开完整底栏，点空白处、切换页面或按返回自动收起；其他主页面常驻展开。
+                var scheduleBarExpanded by remember { mutableStateOf(false) }
+                LaunchedEffect(selectedIndex, barVisible) {
+                    if (selectedIndex != 0 || !barVisible) {
+                        scheduleBarExpanded = false
+                    }
+                }
+                val fullBarVisible = barVisible && (selectedIndex != 0 || scheduleBarExpanded)
                 // 官方组件把缩小/淡出/模糊做在整条布局的离屏层里，层边界会把阴影裁成方框，
                 // 动画结束、层释放时整块阴影才出现（和对话框阴影同源）。这里由外层统一
                 // 驱动动画，并给离屏层设 outsets：记录范围包含阴影（≈8dp）与模糊半径。
@@ -608,11 +642,11 @@ fun AppScreen(
                     LayerOutsets(left = reach, top = reach, right = reach, bottom = reach)
                 }
                 val showScale = remember {
-                    Animatable(if (barVisible) 1f else GlassMotion.NAV_HIDE_SCALE)
+                    Animatable(if (fullBarVisible) 1f else GlassMotion.NAV_HIDE_SCALE)
                 }
-                var barInteractive by remember { mutableStateOf(barVisible) }
-                LaunchedEffect(barVisible) {
-                    if (barVisible) {
+                var barInteractive by remember { mutableStateOf(fullBarVisible) }
+                LaunchedEffect(fullBarVisible) {
+                    if (fullBarVisible) {
                         barInteractive = true
                         delay(GlassMotion.NAV_SHOW_DELAY_MS)
                         showScale.animateTo(1f, GlassMotion.navShowHide())
@@ -624,11 +658,30 @@ fun AppScreen(
                 // ---- 长按底栏：玻璃胶囊原位拉长为周次快调条 ----
                 val quickWeekCount = SchedulePageCache.quickWeekCountState.intValue
                 val quickWeekStart = SchedulePageCache.quickWeekState.intValue
-                val quickWeekEnabled = barVisible && selectedIndex == 0 &&
+                val quickWeekEnabled = fullBarVisible && selectedIndex == 0 &&
                     quickWeekStart > 0 && quickWeekCount > 0
                 var weekBarActive by remember { mutableStateOf(false) }
                 val weekBarState = remember { WeekQuickBarState() }
                 val weekMorph = remember { Animatable(0f) }
+                val fabVisible = barVisible && selectedIndex == 0 && !scheduleBarExpanded && !weekBarActive
+                val fabScale = remember { Animatable(if (fabVisible) 1f else 0f) }
+                LaunchedEffect(fabVisible) {
+                    if (fabVisible) {
+                        fabScale.animateTo(1f, spring(dampingRatio = 0.82f, stiffness = 460f))
+                    } else {
+                        fabScale.animateTo(0f, tween(140))
+                    }
+                }
+                if (selectedIndex == 0 && scheduleBarExpanded && !weekBarActive && barVisible) {
+                    BackHandler { scheduleBarExpanded = false }
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .clickable(interactionSource = null, indication = null) {
+                                scheduleBarExpanded = false
+                            },
+                    )
+                }
                 // 快调条展开/收起时，底栏按自身隐藏语汇退场/出现（缩小 + 淡出 + 模糊）
                 val navExit = remember { Animatable(0f) }
                 LaunchedEffect(weekBarActive) {
@@ -702,6 +755,7 @@ fun AppScreen(
                             },
                     )
                 }
+                if (barInteractive || showScale.value > GlassMotion.NAV_HIDE_SCALE + 0.002f) {
                 Box(
                     modifier = Modifier
                         .width(barWidth)
@@ -709,14 +763,7 @@ fun AppScreen(
                             if (barInteractive) {
                                 Modifier
                             } else {
-                                Modifier.clearAndSetSemantics { }.pointerInput(Unit) {
-                                    awaitPointerEventScope {
-                                        while (true) {
-                                            awaitPointerEvent(PointerEventPass.Initial)
-                                                .changes.forEach { it.consume() }
-                                        }
-                                    }
-                                }
+                                Modifier.clearAndSetSemantics { }
                             },
                         )
                         .then(
@@ -797,6 +844,7 @@ fun AppScreen(
                         selectedIndex = selectedIndex,
                         onSelect = { index ->
                             if (index != selectedIndex) Haptics.tap()
+                            scheduleBarExpanded = false
                             onSelect(index)
                         },
                         backdrop = miuixBackdrop,
@@ -838,6 +886,7 @@ fun AppScreen(
                                     GlassIconButton(
                                         onClick = {
                                             Haptics.tap()
+                                            scheduleBarExpanded = false
                                             onSearch()
                                         },
                                         backdrop = miuixBackdrop,
@@ -863,6 +912,56 @@ fun AppScreen(
                             }
                         },
                     )
+                }
+                }
+                if (fabVisible || fabScale.value > 0.01f) {
+                    val s = fabScale.value.coerceIn(0f, 1f)
+                    val barInk = MiuixTheme.colorScheme.onSurfaceContainer
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .navigationBarsPadding()
+                            .padding(end = 16.dp, bottom = 16.dp)
+                            .graphicsLayer {
+                                scaleX = 0.72f + 0.28f * s
+                                scaleY = 0.72f + 0.28f * s
+                                alpha = s
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        GlassIconButton(
+                            onClick = {
+                                Haptics.tap()
+                                scheduleBarExpanded = true
+                            },
+                            backdrop = miuixBackdrop,
+                            size = 54.dp,
+                        ) {
+                            // 等长三横线（类似汉字「三」），代表展开底部导航栏
+                            Canvas(Modifier.size(20.dp)) {
+                                val sw = 2.2.dp.toPx()
+                                val inset = sw / 2f
+                                val ys = listOf(0.20f, 0.50f, 0.80f)
+                                ys.forEach { frac ->
+                                    val y = size.height * frac
+                                    drawLine(
+                                        color = barInk,
+                                        start = Offset(inset, y),
+                                        end = Offset(size.width - inset, y),
+                                        strokeWidth = sw,
+                                        cap = StrokeCap.Round,
+                                    )
+                                }
+                            }
+                        }
+                        if (syncing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(54.dp),
+                                strokeWidth = 2.dp,
+                                color = barInk.copy(alpha = 0.55f),
+                            )
+                        }
+                    }
                 }
                 if (weekBarComposed && quickWeekCount > 0) {
                     WeekQuickBar(

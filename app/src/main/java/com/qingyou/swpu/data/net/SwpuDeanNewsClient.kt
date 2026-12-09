@@ -155,15 +155,12 @@ class SwpuDeanNewsClient(private val cacheDir: File) {
     }
 
     internal fun parseDetailHtml(html: String, item: NewsItem): NewsDetail {
-        val contentHtml = Regex(
-            """<div[^>]*class="[^"]*v_news_content[^"]*"[^>]*>(.*?)</div>\s*(?:</div>|</form>|<div)""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        ).find(html)?.groupValues?.get(1)
-            ?: Regex(
+        val contentHtml = extractDivByClass(html, "v_news_content").ifEmpty {
+            Regex(
                 """<div[^>]*class="[^"]*v_news_content[^"]*"[^>]*>(.*?)</div>""",
                 setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-            ).find(html)?.groupValues?.get(1)
-            ?: ""
+            ).find(html)?.groupValues?.get(1).orEmpty()
+        }
 
         val date = Regex("""id="lbDate"[^>]*>(.*?)</""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
             .find(html)?.groupValues?.get(1)?.let { htmlToPlain(it).trim() }
@@ -171,7 +168,7 @@ class SwpuDeanNewsClient(private val cacheDir: File) {
             ?: item.date
 
         val author = Regex("""作者：([^｜<\n]+)""")
-            .find(htmlToPlain(html))?.groupValues?.get(1)?.trim().orEmpty()
+            .find(htmlToPlain(stripNonContentMarkup(html)))?.groupValues?.get(1)?.trim().orEmpty()
 
         val attachments = mutableListOf<NewsAttachment>()
         val attachRe = Regex(
@@ -216,25 +213,67 @@ class SwpuDeanNewsClient(private val cacheDir: File) {
         }.getOrDefault(DEAN_BASE_URL + relative.trimStart('/'))
     }
 
+    /** 按嵌套深度提取 `<div class="...className...">...</div>` 完整内部 HTML（避免 WordSection1 等内层 div 提前截断）。 */
+    private fun extractDivByClass(html: String, className: String): String {
+        val openMatch = Regex(
+            """<div\b[^>]*class\s*=\s*["'][^"']*\b${Regex.escape(className)}\b[^"']*["'][^>]*>""",
+            RegexOption.IGNORE_CASE,
+        ).find(html) ?: return ""
+        val contentStart = openMatch.range.last + 1
+        val divTagRe = Regex("""</?div\b[^>]*>""", RegexOption.IGNORE_CASE)
+        var depth = 1
+        for (m in divTagRe.findAll(html, contentStart)) {
+            if (m.value.startsWith("</", ignoreCase = true)) {
+                depth--
+                if (depth == 0) {
+                    return html.substring(contentStart, m.range.first)
+                }
+            } else if (!m.value.endsWith("/>")) {
+                depth++
+            }
+        }
+        return html.substring(contentStart)
+    }
+
+    /** 彻底剥离 `<style>` / `<script>` / `<xml>` / HTML 与 Word 注释及无关嵌入式标签，仅保留正文结构。 */
+    private fun stripNonContentMarkup(raw: String): String = raw
+        .replace(Regex("""<style\b[^>]*>[\s\S]*?</style>""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""<script\b[^>]*>[\s\S]*?</script>""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""<noscript\b[^>]*>[\s\S]*?</noscript>""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""<xml\b[^>]*>[\s\S]*?</xml>""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""<!--[\s\S]*?-->"""), "")
+        .replace(Regex("""<(meta|link|object|embed|iframe)\b[^>]*>""", RegexOption.IGNORE_CASE), "")
+
     private fun htmlToPlain(fragment: String): String =
-        Html.fromHtml(fragment, Html.FROM_HTML_MODE_COMPACT)
+        Html.fromHtml(stripNonContentMarkup(fragment), Html.FROM_HTML_MODE_COMPACT)
             .toString()
             .replace('\u00A0', ' ')
+            .replace('\u3000', ' ')
             .replace(Regex("""\s+"""), " ")
             .trim()
 
     private fun htmlToReadableBody(fragment: String): String {
         if (fragment.isBlank()) return ""
-        val withBreaks = fragment
-            .replace(Regex("""(?i)<br\s*/?>"""), "\n")
-            .replace(Regex("""(?i)</p>|</div>|</tr>|</li>"""), "\n")
+        val cleaned = stripNonContentMarkup(fragment)
+        val withBreaks = cleaned
+            .replace(Regex("""</t[dh]>\s*<t[dh]\b[^>]*>""", RegexOption.IGNORE_CASE), "  |  ")
+            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</(?:p|div|tr|li|h[1-6])>""", RegexOption.IGNORE_CASE), "\n")
         return Html.fromHtml(withBreaks, Html.FROM_HTML_MODE_COMPACT)
             .toString()
             .replace('\u00A0', ' ')
+            .replace('\u3000', ' ')
             .lines()
             .map { it.trim() }
-            .filter { it.isNotEmpty() }
+            .filter { line ->
+                line.isNotEmpty() &&
+                    !line.startsWith("@font-face", ignoreCase = true) &&
+                    !line.startsWith("/*") &&
+                    !(line.contains('{') && line.contains('}') && line.contains(';'))
+            }
             .joinToString("\n\n")
+            .replace(Regex("""\n{3,}"""), "\n\n")
+            .trim()
     }
 
     companion object {

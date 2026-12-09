@@ -130,6 +130,7 @@ fun MainTabs(
         onOpenTools = { navigate(2) },
         onOpenCalendar = { navigate(5) },
         onOpenNews = { navigate(6) },
+        onRelogin = onRelogin,
         railSelectedIndex = if (settingsOpen) NavDests.size + 1 else null,
         bottomBarSuppressed = searchOpen,
         fullScreenOverlay = {

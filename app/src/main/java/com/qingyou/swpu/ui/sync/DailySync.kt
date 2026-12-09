@@ -23,6 +23,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.LocalTime
 
 /** 每日同步阶段：课表页底栏槽的芯片据此渲染。 */
 enum class SyncPhase { Idle, Syncing, NeedLogin, Failed }
@@ -59,6 +60,12 @@ object DailySync {
     private var job: Job? = null
     private var started = false
 
+    /** 教务夜停时间段提示（00:00–06:00）。 */
+    const val QUIET_HOURS_HINT = "教务系统可能正处于夜间维护时段（00:00–06:00），请白天再试"
+
+    /** 西南石油大学教务平台夜间维护时段（00:00–06:00）：自动同步静默跳过，展示本地缓存。 */
+    fun isQuietHours(now: LocalTime = LocalTime.now()): Boolean = now.hour in 0..5
+
     /** 同步作业是否正在跑（考试页据此决定要不要自己再发一份请求） */
     val isRunning: Boolean get() = job?.isActive == true
 
@@ -80,14 +87,24 @@ object DailySync {
             val today = LocalDate.now()
             // 只看有数据的学期：升级残留的空学期缓存不能当「今天已同步」的门控，
             // 否则 0.1.4 留下的空 2026_12 会让真正的当前学期永远不走同步
-            val cachedFirst = app.cache.loadCachedSemestersWithData()
+            val cachedSemesters = app.cache.loadCachedSemestersWithData()
                 .ifEmpty { app.cache.loadCachedSemesters() }
-                .firstOrNull()
+            val cachedFirst = Semester.pickPreferred(cachedSemesters, today)
             val cached = cachedFirst?.let { app.cache.load(it) }
             val newestFresh = cached?.fetchedAt == today
             // DataStore 读失败只当"没跑过"处理；setup 阶段抛异常会直接冲掉整个协程
             val doneToday =
                 runCatching { app.store.loadLastSyncDay() }.getOrNull() == today.toString()
+
+            if (isQuietHours()) {
+                // 夜间维护时段（00:00–06:00）：静默展示本地缓存，不发自动同步请求也不弹失败窗
+                hydrateSemesterList(app)
+                if (cached != null) {
+                    pushWidget(app, cached.result.courses, cached.weekDates)
+                }
+                finishIdle()
+                return@launch
+            }
 
             if (doneToday && newestFresh && cachedFirst != null && cached != null) {
                 // 今天这一趟已经跑完：除补齐缺失的周次日期外不发任何请求。
@@ -156,7 +173,7 @@ object DailySync {
             }
             sems = app.client.sortSemesters((sems + onDisk).distinct())
         }
-        val sem = sems.first()
+        val sem = Semester.pickPreferred(sems, today) ?: sems.first()
         SchedulePageCache.semestersState.value = sems
         ExamPageCache.semestersState.value = sems
         // 备用通道只拿得到当前学期：提醒用户可以完整收录补齐历史学期

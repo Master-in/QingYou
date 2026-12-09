@@ -12,12 +12,14 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.MeetingRoom
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -53,13 +56,14 @@ import com.qingyou.swpu.ui.news.DeanNewsScreen
 import com.qingyou.swpu.ui.settings.SettingsAccents
 import com.qingyou.swpu.ui.settings.SettingsPage
 import com.qingyou.swpu.ui.settings.SettingsSectionTitle
-import com.qingyou.swpu.ui.settings.settingsCardBase
+import com.qingyou.swpu.ui.settings.wallpaperAwareCardColor
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 
 /**
- * 工具箱页：
+ * 工具箱页（2×2 两列网格）：
  * - 月视图日历（节假日调休 + 个人课表 + 考试日期联动）
  * - 教务处通知（西南石油大学教务处官网通知公告 & 新闻报道）
+ * - 空闲教室查询（西南石油大学实时空闲教室查询）
  * - 宿舍电费快捷入口（跳转后勤服务网 hqfw.swpu.edu.cn，不在本地存任何后勤凭据）
  */
 @Composable
@@ -80,69 +84,61 @@ fun ToolsScreen(
 
     @Composable
     fun ToolListPage() {
-        ScreenScaffold(hideBottomBar = false) {
-            SettingsPage(title = "工具箱", onBack = {}, expandable = true, showBack = false) {
+        ScreenScaffold(hideBottomBar = false, opaqueBackdrop = false) {
+            SettingsPage(
+                title = "工具箱",
+                onBack = {},
+                expandable = true,
+                showBack = false,
+                allowWallpaper = true,
+            ) {
                 Spacer(Modifier.height(8.dp))
-                SettingsSectionTitle("校园服务与日程")
-                BoxWithConstraints(
+                SettingsSectionTitle("校园服务与日程", onWallpaper = true)
+                Column(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (this.maxWidth >= 460.dp) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ToolTile(
-                                    title = "月视图日历",
-                                    subtitle = "官方节假日调休、课表与考试日期联动",
-                                    icon = Icons.Filled.CalendarMonth,
-                                    accent = SettingsAccents.Blue,
-                                    onClick = { onSubChange("calendar") },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                ToolTile(
-                                    title = "教务处通知",
-                                    subtitle = "通知公告与新闻报道，支持附件下载",
-                                    icon = Icons.Filled.Campaign,
-                                    accent = SettingsAccents.Green,
-                                    onClick = { onSubChange("news") },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            ToolTile(
-                                title = "宿舍电费",
-                                subtitle = "前往后勤服务网 (hqfw.swpu.edu.cn) 查询与充值",
-                                icon = Icons.Filled.Bolt,
-                                accent = SettingsAccents.Orange,
-                                onClick = { openElectricityPortal() },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            ToolTile(
-                                title = "月视图日历",
-                                subtitle = "官方节假日调休、课表与考试日期联动",
-                                icon = Icons.Filled.CalendarMonth,
-                                accent = SettingsAccents.Blue,
-                                onClick = { onSubChange("calendar") },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            ToolTile(
-                                title = "教务处通知",
-                                subtitle = "通知公告与新闻报道，支持附件下载",
-                                icon = Icons.Filled.Campaign,
-                                accent = SettingsAccents.Green,
-                                onClick = { onSubChange("news") },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            ToolTile(
-                                title = "宿舍电费",
-                                subtitle = "前往后勤服务网 (hqfw.swpu.edu.cn) 查询与充值",
-                                icon = Icons.Filled.Bolt,
-                                accent = SettingsAccents.Orange,
-                                onClick = { openElectricityPortal() },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+                    Row(
+                        Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ToolTile(
+                            title = "月视图日历",
+                            subtitle = "节假日调休与课程考试联动",
+                            icon = Icons.Filled.CalendarMonth,
+                            accent = SettingsAccents.Blue,
+                            onClick = { onSubChange("calendar") },
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        )
+                        ToolTile(
+                            title = "教务处通知",
+                            subtitle = "官网公告正文与附件下载",
+                            icon = Icons.Filled.Campaign,
+                            accent = SettingsAccents.Green,
+                            onClick = { onSubChange("news") },
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ToolTile(
+                            title = "空闲教室",
+                            subtitle = "按校区教学楼查自习空教室",
+                            icon = Icons.Filled.MeetingRoom,
+                            accent = SettingsAccents.Purple,
+                            onClick = { onSubChange("empty_classroom") },
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        )
+                        ToolTile(
+                            title = "宿舍电费",
+                            subtitle = "跳转后勤服务网查询与充值",
+                            icon = Icons.Filled.Bolt,
+                            accent = SettingsAccents.Orange,
+                            onClick = { openElectricityPortal() },
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        )
                     }
                 }
                 Spacer(Modifier.height(100.dp))
@@ -155,17 +151,20 @@ fun ToolsScreen(
         when (sub) {
             "calendar" -> MiniCalendarScreen(onBack = { onSubChange(null) })
             "news" -> DeanNewsScreen(onBack = { onSubChange(null) })
+            "empty_classroom" -> EmptyClassroomScreen(onBack = { onSubChange(null) })
             else -> ToolListPage()
         }
     } else {
         PredictiveSlideOver(
             childKey = sub,
             onRequestClose = { onSubChange(null) },
+            transparentForWallpaper = true,
             parent = { ToolListPage() },
             child = { key ->
                 when (key) {
                     "calendar" -> MiniCalendarScreen(onBack = { onSubChange(null) })
                     "news" -> DeanNewsScreen(onBack = { onSubChange(null) })
+                    "empty_classroom" -> EmptyClassroomScreen(onBack = { onSubChange(null) })
                 }
             },
         )
@@ -192,9 +191,10 @@ private fun ToolTile(
         ),
         label = "toolTilePress",
     )
-    val cardColor = settingsCardBase()
+    val cardColor = wallpaperAwareCardColor(transparentForWallpaper = true)
     Column(
         modifier
+            .heightIn(min = 128.dp)
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale

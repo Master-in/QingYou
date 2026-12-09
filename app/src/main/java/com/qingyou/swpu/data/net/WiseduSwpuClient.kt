@@ -1,7 +1,13 @@
 package com.qingyou.swpu.data.net
 
+import com.qingyou.swpu.data.model.BuildingOption
+import com.qingyou.swpu.data.model.CampusOption
 import com.qingyou.swpu.data.model.Course
+import com.qingyou.swpu.data.model.EmptyClassroom
+import com.qingyou.swpu.data.model.EmptyClassroomQuery
 import com.qingyou.swpu.data.model.ExamRecord
+import com.qingyou.swpu.data.model.floorSortKey
+import com.qingyou.swpu.data.model.inferFloorFromRoom
 import com.qingyou.swpu.data.model.GradeRecord
 import com.qingyou.swpu.data.model.OfficialGpa
 import com.qingyou.swpu.data.model.ScheduleResult
@@ -40,7 +46,8 @@ class WiseduSwpuClient(
     override val baseUrl: String = DEFAULT_BASE_URL
 
     private val subAppMutex = Mutex()
-    private val initializedSubApps = mutableSetOf<String>()
+    private val initializedSubApps: MutableSet<String> =
+        java.util.Collections.synchronizedSet(mutableSetOf())
 
     /** 确保请求始终走 HTTPS，并在网络层把服务端返回的 http:// 跳转改写为 https://（避免被系统明文限制或 80 端口超时拦截）。 */
     private val httpsRequestInterceptor = Interceptor { chain ->
@@ -95,6 +102,8 @@ class WiseduSwpuClient(
         val secondErr = tryVerifyEndpoint("/jwapp/sys/homeapp/api/home/kb/xnxq.do") { json ->
             isApiSuccess(json) && json.optJSONArray("datas") != null
         }
+        // 登录页探测时不触发主界面的掉线重登弹窗
+        com.qingyou.swpu.ui.SessionGuard.clear()
         if (secondErr == null) null else firstErr
     }
 
@@ -347,6 +356,196 @@ class WiseduSwpuClient(
         }
     }
 
+    override suspend fun fetchCampuses(): List<CampusOption> = withContext(Dispatchers.IO) {
+        ensureSubAppSession("kxjas")
+        val parsed = runCatching {
+            val json = postFormJson("/jwapp/code/83a986fc-e677-400e-99a4-c7bb39c2ca35.do", emptyMap())
+            val rows = json.optJSONObject("datas")
+                ?.optJSONObject("code")
+                ?.optJSONArray("rows")
+                ?: JSONArray()
+            buildList {
+                for (i in 0 until rows.length()) {
+                    val o = rows.optJSONObject(i) ?: continue
+                    val id = cleanText(o.optString("id", ""))
+                    val name = cleanText(o.optString("name", ""))
+                    if (id.isNotEmpty() && name.isNotEmpty()) {
+                        add(CampusOption(id = id, name = name))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+        parsed.ifEmpty {
+            listOf(
+                CampusOption(id = "02", name = "成都校区"),
+                CampusOption(id = "01", name = "南充校区"),
+            )
+        }
+    }
+
+    override suspend fun fetchBuildings(campusId: String): List<BuildingOption> = withContext(Dispatchers.IO) {
+        ensureSubAppSession("kxjas")
+        val primary = parseBuildingsJson(
+            postFormJson(
+                "/jwapp/sys/kxjas/modules/kxjscx/gjxqcxjxl.do",
+                mapOf(
+                    "XXXQDM" to campusId,
+                    "pageSize" to "5000",
+                    "pageNumber" to "1",
+                ),
+            ),
+            campusId,
+        )
+        if (primary.isNotEmpty()) return@withContext primary
+
+        val setting = JSONArray().apply {
+            put(
+                JSONObject().apply {
+                    put("name", "XXXQDM")
+                    put("value", campusId)
+                    put("linkOpt", "AND")
+                    put("builder", "equal")
+                },
+            )
+        }
+        parseBuildingsJson(
+            postFormJson(
+                "/jwapp/sys/kxjas/modules/kxjscx/gjxqcxjxl.do",
+                mapOf(
+                    "querySetting" to setting.toString(),
+                    "pageSize" to "5000",
+                    "pageNumber" to "1",
+                ),
+            ),
+            campusId,
+        )
+    }
+
+    private fun parseBuildingsJson(json: JSONObject, targetCampusId: String): List<BuildingOption> {
+        val rows = json.optJSONObject("datas")
+            ?.optJSONObject("gjxqcxjxl")
+            ?.optJSONArray("rows")
+            ?: return emptyList()
+        val list = mutableListOf<BuildingOption>()
+        for (i in 0 until rows.length()) {
+            val o = rows.optJSONObject(i) ?: continue
+            val id = cleanText(o.optString("JXLDM", ""))
+            val name = cleanText(o.optString("JXLMC", ""))
+            val campus = cleanText(o.optString("XXXQDM", ""))
+            if (id.isEmpty() || name.isEmpty()) continue
+            if (campus.isNotEmpty() && targetCampusId.isNotEmpty() && campus != targetCampusId) continue
+            list.add(BuildingOption(id = id, name = name, campusId = campus.ifEmpty { targetCampusId }))
+        }
+        return list
+    }
+
+    override suspend fun fetchEmptyClassrooms(query: EmptyClassroomQuery): List<EmptyClassroom> =
+        withContext(Dispatchers.IO) {
+            ensureSubAppSession("kxjas")
+            val dateStr = query.date.toString()
+            val start = query.startSection.coerceIn(1, 12)
+            val end = query.endSection.coerceIn(start, 12)
+
+            val rules = JSONArray().apply {
+                if (query.campusId.isNotBlank()) {
+                    put(
+                        JSONObject().apply {
+                            put("name", "XXXQDM")
+                            put("value", query.campusId)
+                            put("linkOpt", "AND")
+                            put("builder", "m_value_equal")
+                        },
+                    )
+                }
+                if (!query.buildingId.isNullOrBlank()) {
+                    put(
+                        JSONObject().apply {
+                            put("name", "JXLDM")
+                            put("value", query.buildingId)
+                            put("linkOpt", "AND")
+                            put("builder", "m_value_equal")
+                        },
+                    )
+                }
+                put(
+                    JSONObject().apply {
+                        put("name", "KXRQ")
+                        put("value", dateStr)
+                        put("linkOpt", "AND")
+                        put("builder", "equal")
+                    },
+                )
+                put(
+                    JSONObject().apply {
+                        put("name", "KXJC")
+                        put("value", "$start,$end")
+                        put("linkOpt", "AND")
+                        put("builder", "include")
+                    },
+                )
+            }
+
+            val form = buildMap {
+                put("querySetting", rules.toString())
+                put("KXRQ", dateStr)
+                put("KSJC", start.toString())
+                put("JSJC", end.toString())
+                put("XXXQDM", query.campusId)
+                query.buildingId?.takeIf { it.isNotBlank() }?.let { put("JXLDM", it) }
+                put("pageSize", "200")
+                put("pageNumber", "1")
+            }
+
+            val json = postFormJson("/jwapp/sys/kxjas/modules/kxjscx/cxkxjs.do", form)
+            ensureApiSuccess(json, "空闲教室查询失败")
+            val box = json.optJSONObject("datas")?.optJSONObject("cxkxjs") ?: return@withContext emptyList()
+            val rows = box.optJSONArray("rows") ?: JSONArray()
+            if (rows.length() > 0) {
+                return@withContext parseEmptyClassrooms(rows)
+            }
+            val extMsg = cleanText(box.optJSONObject("extParams")?.optString("msg", "").orEmpty())
+            if (extMsg.contains("未设置")) {
+                throw EduException("空闲教室查询参数未匹配（$extMsg）")
+            }
+            emptyList()
+        }
+
+    private fun parseEmptyClassrooms(rows: JSONArray): List<EmptyClassroom> {
+        val list = mutableListOf<EmptyClassroom>()
+        for (i in 0 until rows.length()) {
+            val o = rows.optJSONObject(i) ?: continue
+            val name = cleanText(o.optString("JASMC", ""))
+                .ifEmpty { cleanText(o.optString("JASDM", "")) }
+            if (name.isEmpty()) continue
+            val building = cleanText(o.optString("JXLDM_DISPLAY", ""))
+                .ifEmpty { cleanText(o.optString("JXLDM", "")) }
+                .ifEmpty { "其他教学楼" }
+            val campus = cleanText(o.optString("XXXQDM_DISPLAY", ""))
+            val type = cleanText(o.optString("JASLXDM_DISPLAY", ""))
+            val seats = o.optInt("SKZWS", o.optString("SKZWS", "0").toIntOrNull() ?: 0)
+            val examSeats = o.optInt("KSZWS", o.optString("KSZWS", "0").toIntOrNull() ?: 0)
+            val floor = inferFloorFromRoom(cleanText(o.optString("LC", "")), name)
+            val freeSections = cleanText(o.optString("KXJC", ""))
+            val freeTime = cleanText(o.optString("KXSJ", ""))
+            list.add(
+                EmptyClassroom(
+                    name = name,
+                    building = building,
+                    campus = campus,
+                    type = type,
+                    seats = seats,
+                    examSeats = examSeats,
+                    floor = floor,
+                    freeSections = freeSections,
+                    freeTime = freeTime,
+                ),
+            )
+        }
+        return list.sortedWith(
+            compareBy<EmptyClassroom>({ it.building }, { floorSortKey(it.floor) }, { it.name }),
+        )
+    }
+
     override suspend fun logout() = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder()
@@ -362,12 +561,18 @@ class WiseduSwpuClient(
 
     // ---- 内部请求与解析 ----
 
+    private fun throwSessionExpired(): Nothing {
+        initializedSubApps.clear()
+        com.qingyou.swpu.ui.SessionGuard.notifyExpired()
+        throw EduException("教务系统登录已失效（可能已在其他设备登录），请重新登录", sessionExpired = true)
+    }
+
     private suspend fun ensureSubAppSession(appCode: String) {
         val already = subAppMutex.withLock { appCode in initializedSubApps }
         if (already) return
         val html = requestRaw("$baseUrl/jwapp/sys/$appCode/*default/index.do")
         if (looksLikeLoginPage(html)) {
-            throw EduException("教务系统会话已失效，请重新登录", sessionExpired = true)
+            throwSessionExpired()
         }
         subAppMutex.withLock { initializedSubApps.add(appCode) }
     }
@@ -402,10 +607,10 @@ class WiseduSwpuClient(
         http.newCall(req).execute().use { resp ->
             val finalUrl = resp.request.url.toString()
             if (finalUrl.contains("jwauthapp/login") || finalUrl.contains("sso.swpu.edu.cn")) {
-                throw EduException("教务系统会话已失效，请重新登录", sessionExpired = true)
+                throwSessionExpired()
             }
             if (resp.code == 401 || resp.code == 403) {
-                throw EduException("教务系统会话已失效，请重新登录", sessionExpired = true)
+                throwSessionExpired()
             }
             if (!resp.isSuccessful) {
                 throw EduException("教务系统返回错误（HTTP ${resp.code}）")
@@ -418,7 +623,7 @@ class WiseduSwpuClient(
         val trimmed = raw.trimStart()
         if (trimmed.startsWith("<")) {
             if (looksLikeLoginPage(trimmed)) {
-                throw EduException("教务系统会话已失效，请重新登录", sessionExpired = true)
+                throwSessionExpired()
             }
             throw EduException("教务系统返回了异常页面")
         }
@@ -442,7 +647,18 @@ class WiseduSwpuClient(
 
     private fun ensureApiSuccess(json: JSONObject, fallbackMsg: String) {
         if (!isApiSuccess(json)) {
+            val code = json.opt("code")?.toString().orEmpty()
             val msg = cleanText(json.optString("msg", "")).ifEmpty { fallbackMsg }
+            if (
+                code == "401" ||
+                code == "403" ||
+                msg.contains("未登录") ||
+                msg.contains("登录超时") ||
+                msg.contains("会话") ||
+                msg.contains("重新登录")
+            ) {
+                throwSessionExpired()
+            }
             throw EduException(msg)
         }
     }

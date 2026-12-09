@@ -1,6 +1,7 @@
 package com.qingyou.swpu
 
 import com.qingyou.swpu.data.color.ensureCourseColorIndex
+import com.qingyou.swpu.data.model.Semester
 import com.qingyou.swpu.ui.schedule.SchedulePageCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +27,7 @@ class MainActivity : ComponentActivity() {
                 val sems = app.cache.loadCachedSemestersWithData()
                     .ifEmpty { app.cache.loadCachedSemesters() }
                 if (sems.isNotEmpty()) {
-                    val first = sems.first()
+                    val first = Semester.pickPreferred(sems) ?: sems.first()
                     SchedulePageCache.semestersState.value = sems
                     SchedulePageCache.selectedState.value = first
                     app.cache.load(first)?.let { c ->
