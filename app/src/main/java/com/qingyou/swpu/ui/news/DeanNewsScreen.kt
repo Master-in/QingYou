@@ -170,7 +170,10 @@ fun DeanNewsScreen(onBack: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val pageBase = appPageBase()
     val pageBackground = LocalPageBackgroundBackdrop.current
-    val segBackdrop = remember(pageBackground) { pageBackground?.let { KyantMiuixBackdrop(it) } }
+    val fallbackLayer = rememberLayerBackdrop()
+    val segBackdrop = remember(pageBackground, fallbackLayer) {
+        KyantMiuixBackdrop(pageBackground ?: fallbackLayer)
+    }
     val showWp = Wallpaper.shownGlobally
     val barInk = Wallpaper.adaptiveInk(scheme.onSurface)
     val subInk = Wallpaper.adaptiveInk(scheme.onSurfaceVariant, variant = true)
@@ -206,7 +209,7 @@ fun DeanNewsScreen(onBack: () -> Unit) {
                         tabs = NewsCategory.entries.map { it.label },
                         selectedIndex = category.ordinal,
                         onSelect = { idx -> category = NewsCategory.entries[idx] },
-                        backdrop = segBackdrop ?: remember { KyantMiuixBackdrop(rememberLayerBackdrop()) },
+                        backdrop = segBackdrop,
                         surfaceAlpha = if (showWp) 0.14f else 0f,
                         modifier = Modifier.fillMaxWidth(),
                     )
