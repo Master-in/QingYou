@@ -99,8 +99,9 @@ object DailySync {
             if (isQuietHours()) {
                 // 夜间维护时段（00:00–06:00）：静默展示本地缓存，不发自动同步请求也不弹失败窗
                 hydrateSemesterList(app)
-                if (cached != null) {
-                    pushWidget(app, cached.result.courses, cached.weekDates)
+                if (cachedFirst != null && cached != null) {
+                    val merged = app.cache.loadMergedCourses(cachedFirst, cached.result.courses)
+                    pushWidget(app, merged, cached.weekDates)
                 }
                 finishIdle()
                 return@launch
@@ -111,7 +112,8 @@ object DailySync {
                 // 但仍要把本地状态补齐——学期选择列表、小部件（当天新增的小部件只能靠这里拿数据）。
                 hydrateSemesterList(app)
                 val healed = healWeekDatesIfMissing(app, cachedFirst, cached)
-                pushWidget(app, healed.result.courses, healed.weekDates)
+                val merged = app.cache.loadMergedCourses(cachedFirst, healed.result.courses)
+                pushWidget(app, merged, healed.weekDates)
                 finishIdle()
                 return@launch
             }
@@ -223,7 +225,8 @@ object DailySync {
             if (selected == null || selected == sem) {
                 SchedulePageCache.weekDatesState.value = healed.weekDates
             }
-            pushWidget(app, healed.result.courses, healed.weekDates)
+            val merged = app.cache.loadMergedCourses(sem, healed.result.courses)
+            pushWidget(app, merged, healed.weekDates)
             return true
         }
         val fetched = try {
@@ -243,19 +246,20 @@ object DailySync {
         val matchWd = rawWd.usableFor(sem, sem) ?: cached?.weekDates
         app.cache.save(sem, schedule, matchWd)
         if (cached != null && coursesChanged(cached.result.courses, schedule.courses)) changes.add("课表")
+        val mergedCourses = app.cache.loadMergedCourses(sem, schedule.courses)
         // 用户手动切到了别的学期：同步结果只喂小部件，别把他正在看的那页顶掉
         val showing = SchedulePageCache.selectedState.value
         if (showing == null || showing == sem) {
-            SchedulePageCache.coursesState.value = schedule.courses
+            SchedulePageCache.coursesState.value = mergedCourses
             SchedulePageCache.studentNameState.value = schedule.studentName
             SchedulePageCache.weekDatesState.value = matchWd
             SchedulePageCache.courseColorIndexState.value =
-                ensureCourseColorIndex(app.store, schedule.courses)
+                ensureCourseColorIndex(app.store, mergedCourses)
         }
         SchedulePageCache.loadingState.value = false
         SchedulePageCache.errorState.value = null
         SchedulePageCache.loadedState.value = true
-        pushWidget(app, schedule.courses, matchWd)
+        pushWidget(app, mergedCourses, matchWd)
         return true
     }
 

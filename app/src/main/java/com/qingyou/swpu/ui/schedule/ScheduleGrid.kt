@@ -2,9 +2,9 @@ package com.qingyou.swpu.ui.schedule
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.scrollable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -36,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -54,9 +56,12 @@ import com.qingyou.swpu.data.model.SectionTime
 import com.qingyou.swpu.data.model.kDefaultSectionTimes
 import com.qingyou.swpu.data.model.skipKey
 import com.qingyou.swpu.data.model.WeekDates
+import com.qingyou.swpu.ui.glass.Haptics
 import com.qingyou.swpu.ui.wallpaper.Wallpaper
 import java.time.LocalDate
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 /** 表头星期名，下标 0 = 周一，与 Course.dayOfWeek - 1 对齐 */
 private val kWeekdayLabels = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -101,6 +106,12 @@ fun ScheduleGrid(
     weekDates: WeekDates? = null,
     /** 课程卡片点击：回传课程与其所在列的日期（"全部"页无日期为 null）；详情对话框由调用方在主窗口 overlay 层渲染 */
     onCourseDetail: ((Course, java.time.LocalDate?) -> Unit)? = null,
+    /** 是否启用「长按空格 + 拖动框选」手动添加自定义课程 */
+    allowLongPressCreate: Boolean = false,
+    /** 框选拖动手势激活态回调（父层据此锁定横向翻周） */
+    onDragSelectingChange: (Boolean) -> Unit = {},
+    /** 松手确认选区：每项为 `(dayOfWeek, contiguousSections)`（同天相邻自动合并，跨天拆分，跳过已有课） */
+    onCreateCustomBlocks: ((List<Pair<Int, List<Int>>>) -> Unit)? = null,
 ) {
     val headerHeightDp = 40.dp
     val timeColumnWidth = 48.dp
@@ -233,7 +244,90 @@ fun ScheduleGrid(
                 }
             }
             // 网格与课程
-            Box(Modifier.width(totalWidth.dp).height(totalHeight.dp)) {
+            val density = LocalDensity.current
+            val occupiedCells = remember(placedCourses, sectionCount) {
+                buildSet {
+                    for (p in placedCourses) {
+                        for (s in p.course.sections) {
+                            if (s in 1..sectionCount) add(p.column to s)
+                        }
+                    }
+                }
+            }
+            var dragStart by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+            var dragCurrent by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+            val previewBlocks = remember(dragStart, dragCurrent, occupiedCells, sectionCount) {
+                val s = dragStart
+                val e = dragCurrent
+                if (s != null && e != null) {
+                    computePreviewBlocks(s, e, occupiedCells, sectionCount)
+                } else {
+                    emptyList()
+                }
+            }
+
+            fun cellFromOffset(offset: Offset): Pair<Int, Int>? {
+                val leftPx = with(density) { timeColumnWidth.toPx() }
+                val dayPx = with(density) { dayW.dp.toPx() }.coerceAtLeast(1f)
+                val rowPx = with(density) { rowH.dp.toPx() }.coerceAtLeast(1f)
+                if (offset.x < leftPx) return null
+                val day = ((offset.x - leftPx) / dayPx).toInt() + 1
+                val sec = (offset.y / rowPx).toInt() + 1
+                return day.coerceIn(1, 7) to sec.coerceIn(1, sectionCount)
+            }
+
+            Box(
+                Modifier
+                    .width(totalWidth.dp)
+                    .height(totalHeight.dp)
+                    .then(
+                        if (allowLongPressCreate && onCreateCustomBlocks != null) {
+                            Modifier.pointerInput(allowLongPressCreate, occupiedCells, dayW, rowH, sectionCount) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { offset ->
+                                        val cell = cellFromOffset(offset)
+                                        if (cell != null && cell !in occupiedCells) {
+                                            Haptics.tap()
+                                            dragStart = cell
+                                            dragCurrent = cell
+                                            onDragSelectingChange(true)
+                                        }
+                                    },
+                                    onDrag = { change, _ ->
+                                        if (dragStart != null) {
+                                            change.consume()
+                                            val nextCell = cellFromOffset(change.position)
+                                            if (nextCell != null && nextCell != dragCurrent) {
+                                                dragCurrent = nextCell
+                                                Haptics.tick()
+                                            }
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        val s = dragStart
+                                        val e = dragCurrent
+                                        dragStart = null
+                                        dragCurrent = null
+                                        onDragSelectingChange(false)
+                                        if (s != null && e != null) {
+                                            val created = computePreviewBlocks(s, e, occupiedCells, sectionCount)
+                                            if (created.isNotEmpty()) {
+                                                onCreateCustomBlocks(created)
+                                            }
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        dragStart = null
+                                        dragCurrent = null
+                                        onDragSelectingChange(false)
+                                    },
+                                )
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
                 // 网格线（注意：DrawScope 坐标单位是物理像素，
                 // dp 值必须乘 density，否则网格被压缩到左上角与卡片错位）
                 Canvas(Modifier.size(totalWidth.dp, totalHeight.dp)) {
@@ -307,10 +401,72 @@ fun ScheduleGrid(
                         dimmed = dimmed,
                         onDetail = { onCourseDetail?.invoke(c, cardDate) },
                     )
+                // 长按拖选实时预选方格（同天连续自动合并，跨天按天拆分，自动跳过已有课程格）
+                for ((day, secs) in previewBlocks) {
+                    val startSec = secs.first()
+                    val span = secs.size
+                    val compact = dayW < compactThreshold.value
+                    val previewShape = RoundedCornerShape(if (compact) 10.dp else 15.dp)
+                    Box(
+                        Modifier
+                            .offset(
+                                x = (48f + (day - 1) * dayW + 1.5f).dp,
+                                y = ((startSec - 1) * rowH + 1.5f).dp,
+                            )
+                            .width((dayW - 3f).dp)
+                            .height((span * rowH - 3f).dp)
+                            .clip(previewShape)
+                            .background(scheme.primary.copy(alpha = 0.24f))
+                            .border(1.8.dp, scheme.primary, previewShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "松手添加",
+                            fontSize = if (compact) 9.5.sp else 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.primary,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+/**
+ * 根据起点 `[start]` 与终点 `[end]` 计算矩形拖选拆块结果：
+ * - 按天分别收集落在 `[minSec..maxSec]` 内且未被 `[occupied]` 占用的节次；
+ * - 同一天连续节次合并为一段（同一矩形方格）；若中间夹着已有课程则自动拆为多段；
+ * - 不同天拆成独立方格。
+ */
+private fun computePreviewBlocks(
+    start: Pair<Int, Int>,
+    end: Pair<Int, Int>,
+    occupied: Set<Pair<Int, Int>>,
+    sectionCount: Int,
+): List<Pair<Int, List<Int>>> {
+    val minDay = min(start.first, end.first).coerceIn(1, 7)
+    val maxDay = max(start.first, end.first).coerceIn(1, 7)
+    val minSec = min(start.second, end.second).coerceIn(1, sectionCount)
+    val maxSec = max(start.second, end.second).coerceIn(1, sectionCount)
+
+    val out = mutableListOf<Pair<Int, List<Int>>>()
+    for (day in minDay..maxDay) {
+        val run = mutableListOf<Int>()
+        for (sec in minSec..maxSec) {
+            if ((day to sec) !in occupied) {
+                run.add(sec)
+            } else if (run.isNotEmpty()) {
+                out.add(day to run.toList())
+                run.clear()
+            }
+        }
+        if (run.isNotEmpty()) {
+            out.add(day to run.toList())
+        }
+    }
+    return out
 }
 
 /** 课程卡片：按卡片宽/高分级显示文字。 */
@@ -389,7 +545,15 @@ private fun CourseCard(
                         color = subColor,
                     )
                 }
-                if (c.location.isNotEmpty()) {
+                if (c.isCustom && c.name == "新自定义课程") {
+                    Text(
+                        "点击编辑",
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        fontSize = subFont,
+                        color = subColor,
+                    )
+                } else if (c.location.isNotEmpty()) {
                     Text(
                         c.location,
                         textAlign = TextAlign.Center,

@@ -21,7 +21,10 @@ data class Course(
     val credit: Double,
     val type: String,          // 课程性质，如 "必修"
     val rawTime: String,       // 原始节次文本，如 "1-2节"
+    val customId: String? = null, // 非空表示用户手动添加的自定义课程（如实验课）
 ) {
+    val isCustom: Boolean get() = !customId.isNullOrEmpty()
+
     /** 该课程是否在指定周次上课。weeks 为空时视为每周都有。 */
     fun inWeek(week: Int): Boolean = weeks.isEmpty() || weeks.contains(week)
 
@@ -46,6 +49,7 @@ data class Course(
                 credit = json.optString("xf", "").toDoubleOrNull() ?: 0.0,
                 type = json.optString("kcxszc", ""),
                 rawTime = json.optString("jc", ""),
+                customId = json.optString("customId", "").takeIf { it.isNotEmpty() },
             )
         }
     }
@@ -62,7 +66,37 @@ data class Course(
         put("zcd", weeksText)
         put("xf", credit.toString())
         put("kcxszc", type)
+        if (!customId.isNullOrEmpty()) put("customId", customId)
     }
+}
+
+/** 格式化节次列表，如 `[3, 4]` -> `"3-4节"`，`[5]` -> `"第5节"`。 */
+fun formatSectionsText(sections: List<Int>): String {
+    val sorted = sections.distinct().sorted()
+    if (sorted.isEmpty()) return ""
+    return if (sorted.size == 1) "第${sorted.first()}节" else "${sorted.first()}-${sorted.last()}节"
+}
+
+/** 将排序后的周次压缩为可读文本，如 `[1, 2, 3, 4]` -> `"1-4周"`，`[2, 4, 6]` -> `"2,4,6周"`。 */
+fun formatWeeksText(weeks: List<Int>): String {
+    val sorted = weeks.distinct().sorted()
+    if (sorted.isEmpty()) return ""
+    if (sorted.size == 1) return "第${sorted.first()}周"
+    val ranges = mutableListOf<String>()
+    var start = sorted.first()
+    var prev = start
+    for (i in 1 until sorted.size) {
+        val cur = sorted[i]
+        if (cur == prev + 1) {
+            prev = cur
+        } else {
+            ranges.add(if (start == prev) "$start" else "$start-$prev")
+            start = cur
+            prev = cur
+        }
+    }
+    ranges.add(if (start == prev) "$start" else "$start-$prev")
+    return ranges.joinToString(",") + "周"
 }
 
 /** 周次解析结果。 */
