@@ -48,6 +48,45 @@ class ScheduleCache(private val context: Context) {
 
     private fun fileName(s: Semester) = "${s.xnm}_${s.xqm}.json"
 
+    private fun customFileName(s: Semester) = "custom_${s.xnm}_${s.xqm}.json"
+
+    /** 读取指定学期下用户手动添加的自定义课程列表（教务同步绝不覆盖）。 */
+    suspend fun loadCustomCourses(semester: Semester): List<Course> = withContext(Dispatchers.IO) {
+        try {
+            val file = File(dir(), customFileName(semester))
+            if (!file.exists()) return@withContext emptyList()
+            val arr = JSONArray(file.readText())
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(Course.fromJson(obj))
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** 保存指定学期的自定义课程列表（为空时删除对应文件）。 */
+    suspend fun saveCustomCourses(semester: Semester, courses: List<Course>) = withContext(Dispatchers.IO) {
+        try {
+            val file = File(dir(), customFileName(semester))
+            if (courses.isEmpty()) {
+                file.delete()
+                return@withContext
+            }
+            val arr = JSONArray().apply {
+                for (c in courses) put(c.toJson())
+            }
+            writeAtomically(file, arr.toString())
+        } catch (_: Exception) {
+        }
+    }
+
+    /** 合并教务课程与本地自定义课程。 */
+    suspend fun loadMergedCourses(semester: Semester, official: List<Course>): List<Course> =
+        official + loadCustomCourses(semester)
+
     /**
      * 原子落盘：先写同名 `.tmp` 再 rename 覆盖。
      * 直接 writeText 会在进程被杀时留下半截 JSON，下次启动读不出缓存，
@@ -178,6 +217,7 @@ class ScheduleCache(private val context: Context) {
     suspend fun loadCachedSemestersWithData(): List<Semester> = withContext(Dispatchers.IO) {
         loadCachedSemesters().filter { s ->
             load(s)?.result?.courses?.isNotEmpty() == true ||
+                loadCustomCourses(s).isNotEmpty() ||
                 loadExams(s)?.items?.isNotEmpty() == true ||
                 loadGrades(s)?.items?.isNotEmpty() == true
         }

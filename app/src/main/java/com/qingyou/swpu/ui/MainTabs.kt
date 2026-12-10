@@ -19,15 +19,20 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.zIndex
+import com.qingyou.swpu.QingYouApplication
 import com.qingyou.swpu.ui.exams.ExamsScreen
 import com.qingyou.swpu.ui.schedule.ScheduleScreen
 import com.qingyou.swpu.ui.schedule.ScheduleSearchScreen
 import com.qingyou.swpu.ui.settings.SettingsScreen
 import com.qingyou.swpu.ui.tools.ToolsScreen
+import com.qingyou.swpu.ui.update.WhatsNewDialog
 import com.qingyou.swpu.ui.wallpaper.Wallpaper
 import kotlinx.coroutines.launch
+
+private const val WHATS_NEW_VERSION = 3
 
 /**
  * 主界面：课表(0) / 考试(1) / 工具箱(2) 三个底栏 tab + 设置覆盖页 + 搜索浮层。
@@ -39,10 +44,21 @@ fun MainTabs(
     openSettingsRequest: Int = 0,
     onSettingsRequestHandled: () -> Unit = {},
 ) {
+    val ctx = LocalContext.current
+    val app = QingYouApplication.deps(ctx)
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var settingsInitialSub by rememberSaveable { mutableStateOf<String?>(null) }
+    var focusAppIconRequest by remember { mutableIntStateOf(0) }
+    var whatsNewVisible by remember { mutableStateOf(false) }
     var toolsSub by rememberSaveable { mutableStateOf<String?>(null) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (app.store.loadWhatsNewShownVersion() < WHATS_NEW_VERSION) {
+            whatsNewVisible = true
+        }
+    }
 
     LaunchedEffect(openSettingsRequest) {
         if (openSettingsRequest > 0) {
@@ -139,6 +155,21 @@ fun MainTabs(
                 onBack = { searchOpen = false },
                 showWallpaper = Wallpaper.shown && (Wallpaper.global.value || tab == 0),
             )
+            WhatsNewDialog(
+                visible = whatsNewVisible,
+                onTryNewIcon = {
+                    app.store.saveWhatsNewShownVersion(WHATS_NEW_VERSION)
+                    whatsNewVisible = false
+                    searchOpen = false
+                    settingsInitialSub = "personalization"
+                    focusAppIconRequest++
+                    settingsOpen = true
+                },
+                onDismiss = {
+                    app.store.saveWhatsNewShownVersion(WHATS_NEW_VERSION)
+                    whatsNewVisible = false
+                },
+            )
         },
     ) {
         if (isWide) {
@@ -146,6 +177,9 @@ fun MainTabs(
                 SettingsScreen(
                     onLogout = onLogout,
                     onNavigate = { navigate(it) },
+                    initialSub = settingsInitialSub,
+                    focusAppIconRequest = focusAppIconRequest,
+                    onInitialSubConsumed = { settingsInitialSub = null },
                 )
             } else {
                 MainTabBody()
@@ -160,6 +194,9 @@ fun MainTabs(
                         SettingsScreen(
                             onLogout = onLogout,
                             onNavigate = { navigate(it) },
+                            initialSub = settingsInitialSub,
+                            focusAppIconRequest = focusAppIconRequest,
+                            onInitialSubConsumed = { settingsInitialSub = null },
                         )
                     }
                 },

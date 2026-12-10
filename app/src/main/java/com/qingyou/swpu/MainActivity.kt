@@ -31,13 +31,14 @@ class MainActivity : ComponentActivity() {
                     SchedulePageCache.semestersState.value = sems
                     SchedulePageCache.selectedState.value = first
                     app.cache.load(first)?.let { c ->
-                        SchedulePageCache.coursesState.value = c.result.courses
+                        val merged = app.cache.loadMergedCourses(first, c.result.courses)
+                        SchedulePageCache.coursesState.value = merged
                         SchedulePageCache.studentNameState.value = c.result.studentName
                         SchedulePageCache.weekDatesState.value = c.weekDates
                         // 颜色映射必须一起预热：只搬课表不搬映射，首屏会先用课名哈希兜底色，
                         // 等每日同步写回映射色时整页「换色」
                         SchedulePageCache.courseColorIndexState.value =
-                            ensureCourseColorIndex(app.store, c.result.courses)
+                            ensureCourseColorIndex(app.store, merged)
                         SchedulePageCache.loadedState.value = true
                         SchedulePageCache.loadingState.value = false
                     }

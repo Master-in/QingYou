@@ -5,6 +5,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,13 +20,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -30,15 +42,20 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import com.qingyou.swpu.QingYouApplication
 import com.qingyou.swpu.data.pref.SettingsStore
@@ -78,6 +95,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun PersonalizeScreen(
     app: QingYouApplication,
     onBack: () -> Unit,
+    focusAppIconRequest: Int = 0,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -92,6 +110,16 @@ fun PersonalizeScreen(
     var themeRowBounds by remember { mutableStateOf(Rect.Zero) }
     var cropPreview by remember { mutableStateOf<ImageBitmap?>(null) }
     var cropSaving by remember { mutableStateOf(false) }
+    var currentIcon by remember { mutableStateOf(AppIconManager.current(ctx)) }
+    var pendingIcon by remember { mutableStateOf<AppIconStyle?>(null) }
+    val scrollState = rememberScrollState()
+    var appIconSectionY by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(focusAppIconRequest, appIconSectionY) {
+        if (focusAppIconRequest > 0 && appIconSectionY > 0) {
+            scrollState.animateScrollTo((appIconSectionY - 24).coerceAtLeast(0))
+        }
+    }
 
     LaunchedEffect(Unit) {
         enabled = app.store.loadWallpaperEnabled()
@@ -176,6 +204,25 @@ fun PersonalizeScreen(
                     BackHandler(enabled = showThemeMenu) { showThemeMenu = false }
                 }
             }
+            pendingIcon?.let { target ->
+                GlassDialog(
+                    visible = true,
+                    onDismissRequest = { pendingIcon = null },
+                    title = "切换桌面图标为「${target.title}」？",
+                    textString = "重要说明：受 Android 系统机制限制，切换桌面图标后应用可能会短暂闪退、退回桌面或重启以刷新桌面图标（通常 1–3 秒生效）；" +
+                        "少数手机桌面可能会将新图标放到桌面末页，手动拖回原位即可。\n\n" +
+                        "此操作不会影响本机课表、自定义课程、壁纸或登录状态。",
+                    confirmText = "确认切换",
+                    onConfirm = {
+                        AppIconManager.switchTo(ctx, target)
+                        currentIcon = target
+                        pendingIcon = null
+                        Toast.makeText(ctx, "已切换图标，返回桌面稍等几秒生效", Toast.LENGTH_LONG).show()
+                    },
+                    dismissText = "取消",
+                    onDismiss = { pendingIcon = null },
+                )
+            }
             cropPreview?.let { preview ->
                 WallpaperCropOverlay(
                     previewBitmap = preview,
@@ -201,7 +248,7 @@ fun PersonalizeScreen(
             }
         },
     ) {
-        SettingsPage(title = "个性化（Beta）", onBack = onBack) {
+        SettingsPage(title = "个性化（Beta）", onBack = onBack, scrollState = scrollState) {
             Spacer(Modifier.height(8.dp))
             SettingsSectionTitle("壁纸")
             SettingsCard {
@@ -309,6 +356,93 @@ fun PersonalizeScreen(
                     )
                 }
             }
+
+            Spacer(Modifier.height(16.dp))
+            Box(Modifier.onGloballyPositioned { appIconSectionY = it.positionInParent().y.toInt() }) {
+                SettingsSectionTitle("应用图标")
+            }
+            SettingsCard {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    AppIconStyle.entries.forEach { style ->
+                        val selected = currentIcon == style
+                        val previewImg = remember(style.previewResId) {
+                            runCatching {
+                                ContextCompat.getDrawable(ctx, style.previewResId)?.toBitmap()?.asImageBitmap()
+                            }.getOrNull()
+                        }
+                        val accent = MaterialTheme.colorScheme.primary
+                        Column(
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(
+                                    if (selected) accent.copy(alpha = 0.08f)
+                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f),
+                                )
+                                .border(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) accent else Color.Transparent,
+                                    shape = RoundedCornerShape(16.dp),
+                                )
+                                .clickable {
+                                    if (!selected) {
+                                        Haptics.tap()
+                                        pendingIcon = style
+                                    }
+                                }
+                                .padding(vertical = 14.dp, horizontal = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(Modifier.size(62.dp)) {
+                                if (previewImg != null) {
+                                    Image(
+                                        bitmap = previewImg,
+                                        contentDescription = style.title,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(16.dp)),
+                                    )
+                                }
+                                if (selected) {
+                                    Icon(
+                                        Icons.Filled.CheckCircle,
+                                        contentDescription = "已选中",
+                                        tint = accent,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(20.dp),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                style.title,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MiuixTheme.colorScheme.onBackground,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                style.subtitle,
+                                fontSize = 11.5.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "说明：受 Android 系统机制限制，切换桌面图标时应用可能会短暂闪退/重启以刷新桌面（1–3 秒生效），极少数系统桌面可能会把图标挪到桌面末尾。",
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                modifier = Modifier.padding(horizontal = 32.dp),
+            )
 
             Spacer(Modifier.height(16.dp))
             SettingsSectionTitle("主题")

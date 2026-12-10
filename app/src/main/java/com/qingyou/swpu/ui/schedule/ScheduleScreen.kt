@@ -75,6 +75,8 @@ import com.qingyou.swpu.data.model.Course
 import com.qingyou.swpu.data.model.HolidayAdjustCalendar
 import com.qingyou.swpu.data.model.Semester
 import com.qingyou.swpu.data.model.WeekDates
+import com.qingyou.swpu.data.model.formatSectionsText
+import com.qingyou.swpu.data.model.formatWeeksText
 import com.qingyou.swpu.data.model.usableFor
 import com.qingyou.swpu.data.net.EduException
 import com.qingyou.swpu.ui.LocalHostSuppressed
@@ -314,37 +316,40 @@ fun ScheduleScreen(
         val matchWd = wd.usableFor(sem, Semester.pickPreferred(SchedulePageCache.semestersState.value))
             ?: prevWd
         app.cache.save(sem, result, matchWd)
-        courses = result.courses
+        val mergedCourses = app.cache.loadMergedCourses(sem, result.courses)
+        courses = mergedCourses
         studentName = result.studentName
         weekDates = matchWd
         loading = false
         error = null
-        ensureColorIndex(result.courses)
-        pushWidget(result.courses, matchWd)
+        ensureColorIndex(mergedCourses)
+        pushWidget(mergedCourses, matchWd)
     }
 
     suspend fun loadSchedule(forceRefresh: Boolean = false) {
         val sem = selected ?: return
         val cached = app.cache.load(sem)
         if (!forceRefresh && cached != null && cached.fetchedAt == LocalDate.now()) {
-            courses = cached.result.courses
+            val mergedCourses = app.cache.loadMergedCourses(sem, cached.result.courses)
+            courses = mergedCourses
             studentName = cached.result.studentName
             weekDates = cached.weekDates
             loading = false
             error = null
-            ensureColorIndex(cached.result.courses)
-            pushWidget(cached.result.courses, cached.weekDates)
+            ensureColorIndex(mergedCourses)
+            pushWidget(mergedCourses, cached.weekDates)
             return
         }
         if (!forceRefresh && cached != null) {
             // 跨天旧缓存：先展示，非夜间维护时段再后台更新
-            courses = cached.result.courses
+            val mergedCourses = app.cache.loadMergedCourses(sem, cached.result.courses)
+            courses = mergedCourses
             studentName = cached.result.studentName
             weekDates = cached.weekDates
             loading = false
             error = null
-            ensureColorIndex(cached.result.courses)
-            pushWidget(cached.result.courses, cached.weekDates)
+            ensureColorIndex(mergedCourses)
+            pushWidget(mergedCourses, cached.weekDates)
             if (!DailySync.isQuietHours()) {
                 scope.launch { runCatching { fetchAndApply(sem) } }
             }
@@ -382,12 +387,15 @@ fun ScheduleScreen(
         if (sems.isEmpty()) return false
         semesters = sems
         val sem = selected ?: (Semester.pickPreferred(sems) ?: sems.first()).also { selected = it }
-        val cached = app.cache.load(sem) ?: return false
-        courses = cached.result.courses
-        studentName = cached.result.studentName
-        weekDates = cached.weekDates
-        ensureColorIndex(cached.result.courses)
-        pushWidget(cached.result.courses, cached.weekDates)
+        val cached = app.cache.load(sem)
+        val custom = app.cache.loadCustomCourses(sem)
+        if (cached == null && custom.isEmpty()) return false
+        val mergedCourses = (cached?.result?.courses.orEmpty()) + custom
+        courses = mergedCourses
+        studentName = cached?.result?.studentName.orEmpty()
+        weekDates = cached?.weekDates
+        ensureColorIndex(mergedCourses)
+        pushWidget(mergedCourses, cached?.weekDates)
         return true
     }
 
@@ -444,6 +452,32 @@ fun ScheduleScreen(
     // 课程详情对话框的选中课程与所在日期（ScheduleGrid 点击回调提升；"全部"页日期为 null）
     var detailCourse by remember { mutableStateOf<com.qingyou.swpu.data.model.Course?>(null) }
     var detailDate by remember { mutableStateOf<LocalDate?>(null) }
+    // 自定义课程编辑对话框 & 长按拖选锁定横向翻周状态
+    var editingCustomCourse by remember { mutableStateOf<Course?>(null) }
+    var dragSelecting by remember { mutableStateOf(false) }
+
+    fun mutateCustomCourses(transform: (List<Course>) -> List<Course>) {
+        val sem = selected ?: return
+        scope.launch {
+            val currentCustom = app.cache.loadCustomCourses(sem)
+            val nextCustom = transform(currentCustom)
+            app.cache.saveCustomCourses(sem, nextCustom)
+            val official = courses.filter { !it.isCustom }
+            val merged = official + nextCustom
+            courses = merged
+            ensureColorIndex(merged)
+            pushWidget(merged, weekDates)
+        }
+    }
+
+    fun openCourseClick(c: Course, d: LocalDate?) {
+        if (c.isCustom) {
+            editingCustomCourse = c
+        } else {
+            detailCourse = c
+            detailDate = d
+        }
+    }
 
     ScreenScaffold(
         // 页面自己的玻璃浮层（对话框等，主窗口坐标；全局「更多」菜单由外壳提供）
@@ -588,6 +622,26 @@ fun ScheduleScreen(
             confirmText = "关闭",
             onConfirm = { detailCourse = null; detailDate = null },
         )
+    }
+    editingCustomCourse?.let { target ->
+        CustomCourseEditDialog(
+            course = target,
+            weekCount = weekCount,
+            currentWeek = if (currentPage in 1..weekCount) currentPage else thisWeek,
+            onDismiss = { editingCustomCourse = null },
+            onSave = { updated ->
+                editingCustomCourse = null
+                mutateCustomCourses { list ->
+                    list.map { if (it.customId == updated.customId) updated else it }
+                }
+            },
+            onDelete = {
+                editingCustomCourse = null
+                mutateCustomCourses { list ->
+                    list.filterNot { it.customId == target.customId }
+                }
+            },
+        )
     }        },
     ) {
             Column(
@@ -705,11 +759,38 @@ fun ScheduleScreen(
                             Box(Modifier.fillMaxSize()) {
                                 HorizontalPager(
                                     state = pagerState,
+                                    userScrollEnabled = !dragSelecting,
                                     // 快调条展开时全量预组合所有周页（拖动换页零组合成本）；
                                     // 平时只组合相邻页，避免切 tab 回来时重组 20 个周页
                                     beyondViewportPageCount = if (quickWeekActive) weekCount else 1,
                                     modifier = Modifier.fillMaxSize(),
                                 ) { page ->
+                                    val defaultWeeksForPage = if (page == 0) {
+                                        (1..weekCount).toList()
+                                    } else {
+                                        listOf(page)
+                                    }
+                                    val onCreateBlocks: (List<Pair<Int, List<Int>>>) -> Unit = { blocks ->
+                                        val created = blocks.map { (day, secs) ->
+                                            Course(
+                                                name = "新自定义课程",
+                                                teacher = "",
+                                                location = "",
+                                                campus = "",
+                                                className = "",
+                                                dayOfWeek = day,
+                                                sections = secs,
+                                                weeks = defaultWeeksForPage,
+                                                weeksText = formatWeeksText(defaultWeeksForPage),
+                                                credit = 0.0,
+                                                type = "自定义",
+                                                rawTime = formatSectionsText(secs),
+                                                customId = java.util.UUID.randomUUID().toString(),
+                                            )
+                                        }
+                                        mutateCustomCourses { it + created }
+                                        toast("已添加 ${created.size} 个自定义方格，点击方格编辑内容")
+                                    }
                                     if (page == 0) {
                                         ScheduleGrid(
                                             courses = courses,
@@ -717,7 +798,10 @@ fun ScheduleScreen(
                                             showGridLines = showGridLines,
                                             courseColorIndex = courseColorIndex,
                                             skippedKeys = skippedKeys,
-                                            onCourseDetail = { c, d -> detailCourse = c; detailDate = d },
+                                            onCourseDetail = { c, d -> openCourseClick(c, d) },
+                                            allowLongPressCreate = selected != null,
+                                            onDragSelectingChange = { dragSelecting = it },
+                                            onCreateCustomBlocks = onCreateBlocks,
                                         )
                                     } else {
                                         val dates = wd?.let { (1..7).map { d -> it.dateOf(page, d) } }
@@ -731,7 +815,10 @@ fun ScheduleScreen(
                                             skippedKeys = skippedKeys,
                                             holidayAdjust = holidayAdjust,
                                             weekDates = wd,
-                                            onCourseDetail = { c, d -> detailCourse = c; detailDate = d },
+                                            onCourseDetail = { c, d -> openCourseClick(c, d) },
+                                            allowLongPressCreate = selected != null,
+                                            onDragSelectingChange = { dragSelecting = it },
+                                            onCreateCustomBlocks = onCreateBlocks,
                                         )
                                     }
                                 }
