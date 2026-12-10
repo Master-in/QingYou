@@ -6,7 +6,8 @@
 
 ## 核心功能
 
-- **课表周视图 & 节假日调休**：原生液态玻璃课表、长按底栏周次快调条、国务院法定节假日与补班调休自动重排、单双周识别、WakeUp CSV 导出与桌面今日课程小组件。
+- **课表周视图 & 节假日调休**：原生液态玻璃课表、长按底栏周次快调条、长按空白格拖动框选手动添加自定义课程（实验课等）、国务院法定节假日与补班调休自动重排、单双周识别、WakeUp CSV 导出与桌面今日课程小组件。
+- **个性化定制**：自定义壁纸裁切/压暗/模糊、跟随壁纸深浅主题，以及应用内自由切换桌面图标（「经典轻柚」与「小挽昼」）。
 - **月视图小日历**：整合官方节假日/调休安排、本机课表（自动按调休规则重排）与考试日期，点选任意日期即可查看当日日程。
 - **考试与成绩**：展示考试时间、倒计时、成都/南充校区考场与座位号；支持成绩明细与学分绩点统计。
 - **教务处新闻与通知**：免登录查看西南石油大学教务处官网「通知公告」与「新闻报道」，支持正文阅读与附件跳转下载。
@@ -30,10 +31,10 @@
 前往 [GitHub Releases](https://github.com/Ptfoxa/QingYou/releases/latest) 获取最新正式安装包（仅支持 `arm64-v8a` 架构 Android 8.0+ 设备）：
 
 - **GitHub 官方直链**：  
-  `https://github.com/Ptfoxa/QingYou/releases/download/v0.2.0/QingYou-v0.2.0-arm64-v8a.apk`
+  `https://github.com/Ptfoxa/QingYou/releases/download/v0.3.0/QingYou-v0.3.0-arm64-v8a.apk`
 - **国内高速镜像加速（无需科学上网，推荐直接点击下载）**：
-  - 加速通道 1（ghfast）：[点击下载 QingYou-v0.2.0-arm64-v8a.apk](https://ghfast.top/https://github.com/Ptfoxa/QingYou/releases/download/v0.2.0/QingYou-v0.2.0-arm64-v8a.apk)
-  - 加速通道 2（gh-proxy）：[点击下载 QingYou-v0.2.0-arm64-v8a.apk](https://gh-proxy.com/https://github.com/Ptfoxa/QingYou/releases/download/v0.2.0/QingYou-v0.2.0-arm64-v8a.apk)
+  - 加速通道 1（ghfast）：[点击下载 QingYou-v0.3.0-arm64-v8a.apk](https://ghfast.top/https://github.com/Ptfoxa/QingYou/releases/download/v0.3.0/QingYou-v0.3.0-arm64-v8a.apk)
+  - 加速通道 2（gh-proxy）：[点击下载 QingYou-v0.3.0-arm64-v8a.apk](https://gh-proxy.com/https://github.com/Ptfoxa/QingYou/releases/download/v0.3.0/QingYou-v0.3.0-arm64-v8a.apk)
 
 > **提示**：如遇系统提示「未知来源应用」属于个人开发包正常提示；请在 Release 页面核对 `SHA-256` 校验值。从 `v0.2.0` 起已启用正式发布签名，若从早期的 `v0.1.0` 升级请先卸载旧版再安装；后续所有 `v0.2.x+` 正式版均可直接覆盖更新。若希望后续在 App 内实现国内源自动检查更新，可将安装包同步一份到 Gitee Releases，并在 `ProjectRepo.GITEE_SLUG` 中填入仓库地址。
 
@@ -49,4 +50,5 @@
 本项目遵循 **Apache License 2.0**，完整协议文本见 [LICENSE](LICENSE)，衍生声明与上游致谢见 [NOTICE](NOTICE) 及 `third_party/` 目录。
 
 - 上游项目：[HZzzHe/GzmtuView](https://github.com/HZzzHe/GzmtuView)（Copyright 2026 HZzzHe）
+- 图标设计贡献：[@Master-in](https://github.com/Master-in)（PR #1「小挽昼」可选桌面图标）
 - 液态玻璃与 UI 组件：`AndroidLiquidGlass`、`io.github.kyant0:shapes`、`NexioUI`、`Miuix`
