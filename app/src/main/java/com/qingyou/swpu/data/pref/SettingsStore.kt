@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.qingyou.swpu.data.model.Semester
@@ -56,6 +57,7 @@ class SettingsStore(private val context: Context) : SemesterCache {
         val lastSyncDay = stringPreferencesKey("last_sync_day")
         val splashAd = booleanPreferencesKey("splash_ad")
         val emptyClassroomNoticeShown = booleanPreferencesKey("empty_classroom_notice_shown")
+        val whatsNewShownVersion = intPreferencesKey("whats_new_shown_version")
     }
 
     /** 有效学期缓存有效期（毫秒）。 */
@@ -269,4 +271,9 @@ class SettingsStore(private val context: Context) : SemesterCache {
 
     fun loadEmptyClassroomNoticeShown(): Boolean = readBool(K.emptyClassroomNoticeShown, false)
     fun saveEmptyClassroomNoticeShown(value: Boolean) = writeBool(K.emptyClassroomNoticeShown, value)
+
+    fun loadWhatsNewShownVersion(): Int = runBlocking { prefs()[K.whatsNewShownVersion] ?: 0 }
+    fun saveWhatsNewShownVersion(versionCode: Int) {
+        runBlocking { update { it[K.whatsNewShownVersion] = versionCode } }
+    }
 }

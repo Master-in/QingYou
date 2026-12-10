@@ -1,5 +1,6 @@
 package com.qingyou.swpu.ui.settings
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -88,6 +89,7 @@ internal fun SettingsPage(
     expandable: Boolean = false,
     showBack: Boolean? = null,
     allowWallpaper: Boolean = false,
+    scrollState: ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val embedded = LocalSettingsEmbedded.current
@@ -145,7 +147,6 @@ internal fun SettingsPage(
         )
     }
     val scrollBehavior = MiuixScrollBehavior()
-    val scrollState = rememberScrollState()
     val backTint = if (showWallpaper) {
         Wallpaper.adaptiveInk(MiuixTheme.colorScheme.onSurface)
     } else {

@@ -98,6 +98,8 @@ fun GlassDialog(
     neutralText: String? = null,
     neutralColor: Color? = null,
     onNeutral: () -> Unit = {},
+    /** 按钮是否纵向堆叠（确认在上、取消在下）；默认 false 保持横向并排。 */
+    verticalButtons: Boolean = false,
     /** 正文槽可视高度上限（超出即内部滚动）。日历等固定高度内容可放宽。 */
     textMaxHeight: Dp = 420.dp,
 ) {
@@ -235,40 +237,75 @@ fun GlassDialog(
                                 }
                             }
                         }
-                        Row(
-                            Modifier
-                                .padding(24.dp, 12.dp, 24.dp, 24.dp)
-                                .fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(if (neutralText != null) 8.dp else 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val hasNeutral = neutralText != null
-                            val hasDismiss = dismissText != null
-                            val hasConfirm = confirmText != null
-                            if (!hasNeutral && !hasDismiss && !hasConfirm) {
-                                GlassDialogButton("好的", containerColor.copy(0.2f), contentColor, Modifier.weight(1f)) {
-                                    onDismissRequest()
+                        val hasNeutral = neutralText != null
+                        val hasDismiss = dismissText != null
+                        val hasConfirm = confirmText != null
+                        if (verticalButtons) {
+                            Column(
+                                Modifier
+                                    .padding(24.dp, 8.dp, 24.dp, 24.dp)
+                                    .fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                if (hasConfirm) {
+                                    GlassDialogButton(confirmText!!, accentColor, Color.White, Modifier.fillMaxWidth()) {
+                                        onConfirm()
+                                    }
+                                }
+                                if (hasNeutral) {
+                                    GlassDialogButton(
+                                        neutralText!!,
+                                        (neutralColor ?: contentColor).copy(alpha = 0.12f),
+                                        neutralColor ?: contentColor,
+                                        Modifier.fillMaxWidth(),
+                                    ) {
+                                        onNeutral()
+                                    }
+                                }
+                                if (hasDismiss) {
+                                    GlassDialogButton(dismissText!!, containerColor.copy(0.2f), contentColor, Modifier.fillMaxWidth()) {
+                                        onDismiss()
+                                    }
+                                }
+                                if (!hasNeutral && !hasDismiss && !hasConfirm) {
+                                    GlassDialogButton("好的", containerColor.copy(0.2f), contentColor, Modifier.fillMaxWidth()) {
+                                        onDismissRequest()
+                                    }
                                 }
                             }
-                            if (hasNeutral) {
-                                GlassDialogButton(
-                                    neutralText!!,
-                                    // 玻璃胶囊底在浅色面板上近白不可见：用中性色淡底保证胶囊可读
-                                    (neutralColor ?: contentColor).copy(alpha = 0.12f),
-                                    neutralColor ?: contentColor,
-                                    Modifier.weight(1f),
-                                ) {
-                                    onNeutral()
+                        } else {
+                            Row(
+                                Modifier
+                                    .padding(24.dp, 12.dp, 24.dp, 24.dp)
+                                    .fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(if (neutralText != null) 8.dp else 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (!hasNeutral && !hasDismiss && !hasConfirm) {
+                                    GlassDialogButton("好的", containerColor.copy(0.2f), contentColor, Modifier.weight(1f)) {
+                                        onDismissRequest()
+                                    }
                                 }
-                            }
-                            if (hasDismiss) {
-                                GlassDialogButton(dismissText!!, containerColor.copy(0.2f), contentColor, Modifier.weight(1f)) {
-                                    onDismiss()
+                                if (hasNeutral) {
+                                    GlassDialogButton(
+                                        neutralText!!,
+                                        // 玻璃胶囊底在浅色面板上近白不可见：用中性色淡底保证胶囊可读
+                                        (neutralColor ?: contentColor).copy(alpha = 0.12f),
+                                        neutralColor ?: contentColor,
+                                        Modifier.weight(1f),
+                                    ) {
+                                        onNeutral()
+                                    }
                                 }
-                            }
-                            if (hasConfirm) {
-                                GlassDialogButton(confirmText!!, accentColor, Color.White, Modifier.weight(1f)) {
-                                    onConfirm()
+                                if (hasDismiss) {
+                                    GlassDialogButton(dismissText!!, containerColor.copy(0.2f), contentColor, Modifier.weight(1f)) {
+                                        onDismiss()
+                                    }
+                                }
+                                if (hasConfirm) {
+                                    GlassDialogButton(confirmText!!, accentColor, Color.White, Modifier.weight(1f)) {
+                                        onConfirm()
+                                    }
                                 }
                             }
                         }

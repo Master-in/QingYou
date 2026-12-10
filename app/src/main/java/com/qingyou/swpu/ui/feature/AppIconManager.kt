@@ -20,7 +20,7 @@ enum class AppIconStyle(
     ),
     ANIME(
         aliasSuffix = ".LauncherAnime",
-        title = "西柚二次元",
+        title = "小挽昼",
         subtitle = "@Master-in 贡献",
         previewResId = R.mipmap.ic_launcher_anime,
     ),

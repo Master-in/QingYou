@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -32,6 +33,7 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -92,6 +95,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun PersonalizeScreen(
     app: QingYouApplication,
     onBack: () -> Unit,
+    focusAppIconRequest: Int = 0,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -108,6 +112,14 @@ fun PersonalizeScreen(
     var cropSaving by remember { mutableStateOf(false) }
     var currentIcon by remember { mutableStateOf(AppIconManager.current(ctx)) }
     var pendingIcon by remember { mutableStateOf<AppIconStyle?>(null) }
+    val scrollState = rememberScrollState()
+    var appIconSectionY by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(focusAppIconRequest, appIconSectionY) {
+        if (focusAppIconRequest > 0 && appIconSectionY > 0) {
+            scrollState.animateScrollTo((appIconSectionY - 24).coerceAtLeast(0))
+        }
+    }
 
     LaunchedEffect(Unit) {
         enabled = app.store.loadWallpaperEnabled()
@@ -236,7 +248,7 @@ fun PersonalizeScreen(
             }
         },
     ) {
-        SettingsPage(title = "个性化（Beta）", onBack = onBack) {
+        SettingsPage(title = "个性化（Beta）", onBack = onBack, scrollState = scrollState) {
             Spacer(Modifier.height(8.dp))
             SettingsSectionTitle("壁纸")
             SettingsCard {
@@ -346,7 +358,9 @@ fun PersonalizeScreen(
             }
 
             Spacer(Modifier.height(16.dp))
-            SettingsSectionTitle("应用图标")
+            Box(Modifier.onGloballyPositioned { appIconSectionY = it.positionInParent().y.toInt() }) {
+                SettingsSectionTitle("应用图标")
+            }
             SettingsCard {
                 Row(
                     Modifier

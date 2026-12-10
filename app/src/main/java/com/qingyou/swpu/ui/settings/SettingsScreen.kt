@@ -77,8 +77,8 @@ import top.yukonga.miuix.kmp.icon.symbol.Tune
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/** 版本号（与原生工程发布版本一致）。 */
-const val kAppVersion = "v0.1.0"
+/** 版本号（与 BuildConfig.VERSION_NAME 保持一致）。 */
+val kAppVersion: String = "v${com.qingyou.swpu.BuildConfig.VERSION_NAME}"
 
 /**
  * 页面基色（对照第三方设置页截图）：浅色为中性灰、深色为深灰，
@@ -105,6 +105,9 @@ internal fun settingsCardBase(): Color = appCardBase()
 fun SettingsScreen(
     onLogout: () -> Unit,
     onNavigate: (Int) -> Unit = {},
+    initialSub: String? = null,
+    focusAppIconRequest: Int = 0,
+    onInitialSubConsumed: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val app = QingYouApplication.deps(ctx)
@@ -148,6 +151,12 @@ fun SettingsScreen(
         val screenWidthDp = LocalConfiguration.current.screenWidthDp
         val leftWidth = (screenWidthDp * 0.39f).dp.coerceIn(300.dp, 480.dp)
         var detailKey by rememberSaveable { mutableStateOf("account") }
+        LaunchedEffect(initialSub, focusAppIconRequest) {
+            if (initialSub != null) {
+                detailKey = initialSub
+                onInitialSubConsumed()
+            }
+        }
         Row(Modifier.fillMaxSize()) {
             Box(Modifier.width(leftWidth).fillMaxHeight()) {
                 ScreenScaffold(
@@ -193,7 +202,11 @@ fun SettingsScreen(
                             onBack = {},
                         )
                         "feature" -> FeatureDisplayScreen(app = app, onBack = {})
-                        "personalization" -> PersonalizeScreen(app = app, onBack = {})
+                        "personalization" -> PersonalizeScreen(
+                            app = app,
+                            onBack = {},
+                            focusAppIconRequest = focusAppIconRequest,
+                        )
                         "license" -> LicensesScreen(onBack = {})
                     }
                 }
@@ -204,6 +217,12 @@ fun SettingsScreen(
 
     // —— 手机：覆盖式设置页 ——
     var sub by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(initialSub, focusAppIconRequest) {
+        if (initialSub != null) {
+            sub = initialSub
+            onInitialSubConsumed()
+        }
+    }
     // 二级子页（账号/功能）：覆盖式父页常驻 + 子页浮层，支持跟手预测性返回。
     // 主页「返回」回课表主 tab 交由 MainTabs 外层预测性返回容器接管。
     PredictiveSlideOver(
@@ -251,7 +270,11 @@ fun SettingsScreen(
 
                 "feature" -> FeatureDisplayScreen(app = app, onBack = { sub = null })
 
-                "personalization" -> PersonalizeScreen(app = app, onBack = { sub = null })
+                "personalization" -> PersonalizeScreen(
+                    app = app,
+                    onBack = { sub = null },
+                    focusAppIconRequest = focusAppIconRequest,
+                )
 
                 "license" -> LicensesScreen(onBack = { sub = null })
             }
