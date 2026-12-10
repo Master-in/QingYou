@@ -246,7 +246,7 @@ fun ScheduleGrid(
             // 网格与课程
             val density = LocalDensity.current
             val occupiedCells = remember(placedCourses, sectionCount) {
-                buildSet {
+                buildSet<Pair<Int, Int>> {
                     for (p in placedCourses) {
                         for (s in p.course.sections) {
                             if (s in 1..sectionCount) add(p.column to s)
@@ -401,6 +401,7 @@ fun ScheduleGrid(
                         dimmed = dimmed,
                         onDetail = { onCourseDetail?.invoke(c, cardDate) },
                     )
+                }
                 // 长按拖选实时预选方格（同天连续自动合并，跨天按天拆分，自动跳过已有课程格）
                 for ((day, secs) in previewBlocks) {
                     val startSec = secs.first()
