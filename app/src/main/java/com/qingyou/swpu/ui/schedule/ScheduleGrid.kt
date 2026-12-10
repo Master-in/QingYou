@@ -244,7 +244,7 @@ fun ScheduleGrid(
                 }
             }
             // 网格与课程
-            val density = LocalDensity.current
+            val localDensity = LocalDensity.current
             val occupiedCells = remember(placedCourses, sectionCount) {
                 buildSet<Pair<Int, Int>> {
                     for (p in placedCourses) {
@@ -267,9 +267,9 @@ fun ScheduleGrid(
             }
 
             fun cellFromOffset(offset: Offset): Pair<Int, Int>? {
-                val leftPx = with(density) { timeColumnWidth.toPx() }
-                val dayPx = with(density) { dayW.dp.toPx() }.coerceAtLeast(1f)
-                val rowPx = with(density) { rowH.dp.toPx() }.coerceAtLeast(1f)
+                val leftPx = with(localDensity) { timeColumnWidth.toPx() }
+                val dayPx = with(localDensity) { dayW.dp.toPx() }.coerceAtLeast(1f)
+                val rowPx = with(localDensity) { rowH.dp.toPx() }.coerceAtLeast(1f)
                 if (offset.x < leftPx) return null
                 val day = ((offset.x - leftPx) / dayPx).toInt() + 1
                 val sec = (offset.y / rowPx).toInt() + 1
