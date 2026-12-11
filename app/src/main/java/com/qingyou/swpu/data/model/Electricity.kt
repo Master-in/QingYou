@@ -23,24 +23,11 @@ data class ElectricityBuilding(
     val label: String,
 )
 
-/**
- * 账单查询结果：remark 即缴费页「账单备注」，剩余度数就写在里面；
- * amount 为应缴金额（元），details 是费用明细（项目名 → 值）。
- */
+/** 查询页仅展示房间及剩余度数；充值交由官方二维码页面处理。 */
 data class ElectricityBill(
-    val codEpay: String,
     val buildingLabel: String,
     val room: String,
-    val billName: String = "",
     val remark: String = "",
-    val amount: String = "",
-    val details: List<Pair<String, String>> = emptyList(),
-    val billCacheKey: String = "",
-    val numEpayBill: String = "",
-    val payMethods: List<String> = emptyList(),
-    /** 可充值区间，如 "0.00-200.00"（来自账单 minAmt / maxAmt）。 */
-    val amountRange: String = "",
-    val rawData: String = "",
 )
 
 /**
