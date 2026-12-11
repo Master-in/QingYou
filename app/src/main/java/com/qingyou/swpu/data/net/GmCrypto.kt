@@ -6,12 +6,10 @@ import org.bouncycastle.crypto.params.ECDomainParameters
 import org.bouncycastle.crypto.params.ECPublicKeyParameters
 import org.bouncycastle.crypto.params.KeyParameter
 import org.bouncycastle.crypto.params.ParametersWithRandom
-import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.asn1.gm.GMNamedCurves
 import org.bouncycastle.crypto.paddings.PKCS7Padding
 import org.bouncycastle.crypto.paddings.PaddedBufferedBlockCipher
 import java.security.SecureRandom
-import java.security.Security
 
 /**
  * 国密算法（SM2/SM4）辅助：农行缴费中心的接口经过 TJMO 包装，
@@ -28,9 +26,8 @@ object GmCrypto {
         "04B7A135A3E1609B4CF453351CD296BCAD6B7C67AEB06A0AB7AE581822EBD53FC7525" +
             "F6994A5B7DA3AF8B197CE3544AF33A37DEB2FDE01DA9B4D350A4A78FBCCD0"
 
-    init {
-        if (Security.getProvider("BC") == null) Security.addProvider(BouncyCastleProvider())
-    }
+    // 直接使用 lightweight 引擎，无需注册 JCA Provider。
+    // 引用完整 Provider 会让 R8 连带保留大量本模块不用的算法。
 
     /** 随机生成 16 字节 SM4 key（hex 大写，与网页 SM4GenKey 一致）。 */
     fun newKey(): String {
@@ -66,7 +63,7 @@ object GmCrypto {
      *
      * 注意入参语义：网页 `SM2DoEncrypt(key)` 里 key 是 32 个 hex 字符的**字符串**，
      * 内部先 parseUtf8StringToHex 再 hexToArray，等于加密这 32 个字符的 UTF-8 字节（32 字节，
-     * 密文 129 字节 / 258 个 hex）。若按 hex 解析成 16 字节，密文只有 97 字节，服务端会解不开并返回 500。
+     * 密文 129 字节 / 258 个 hex）。若按 hex 解析成 16 字节，密文只有 113 字节，服务端会解不开并返回 500。
      */
     fun sm2Encrypt(keyText: String): String {
         val curve = GMNamedCurves.getByName("sm2p256v1")

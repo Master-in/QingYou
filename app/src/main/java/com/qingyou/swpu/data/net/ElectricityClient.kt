@@ -101,7 +101,7 @@ class ElectricityClient(private val cacheDir: File) {
         }
         val json = postEncrypted("/transPay/getPayInfo", payload, campus)
         when (json.optString("status", "")) {
-            "success" -> parseBill(campus, buildingLabel, room, json)
+            "success" -> parseBill(buildingLabel, room, json)
             "FL" -> throw ElectricityException("需要完成安全校验后才能查询", needVerify = true)
             else -> {
                 val result = json.opt("result")
@@ -150,42 +150,6 @@ class ElectricityClient(private val cacheDir: File) {
         val json = postEncrypted("/slider/verify", payload, campus)
         json.optString("status", "") == "success"
     }
-
-    /** 换取支付跳转链接。 */
-    suspend fun createPayUrl(
-        bill: ElectricityBill,
-        amount: String,
-        payType: String = "wap",
-        campus: ElectricityCampus = ElectricityCampus.Nanchong,
-    ): String =
-        withContext(Dispatchers.IO) {
-            val payload = JSONObject().apply {
-                put("orderAmount", amount)
-                put("numEpayBill", bill.numEpayBill)
-                // 网页传的是当前选中的支付方式；农行手机端收银台对应 "wap"，
-            // 传空字符串会直接返回「支付方式不能为空」。
-            put("payType", payType)
-                put("billCacheKey", bill.billCacheKey)
-                put("userInput", JSONObject().apply {
-                    put("inputAmt", "")
-                    put("inputUnit", "")
-                })
-            }
-            var json = postEncrypted("/transPay/createMerchantOrder", payload, campus)
-            if (json.optString("status", "") != "success" && payType == "wechat") {
-                // 微信渠道要求 openid（只有微信内置浏览器才有），App 内通常拿不到；
-                // 失败时自动回退到浏览器收银台，避免用户卡在“下单失败”。
-                payload.put("payType", "wap")
-                json = postEncrypted("/transPay/createMerchantOrder", payload, campus)
-            }
-            if (json.optString("status", "") != "success") {
-                val result = json.opt("result")
-                val msg = if (result is JSONObject) result.optString("errorMessage", "") else ""
-                throw ElectricityException(msg.ifEmpty { "下单失败，请稍后重试" })
-            }
-            json.optJSONObject("result")?.optString("paymentUrl", "").orEmpty()
-                .ifEmpty { throw ElectricityException("支付链接为空") }
-        }
 
     /** 清空楼栋字典缓存。 */
     suspend fun clearCache() = withContext(Dispatchers.IO) {
@@ -278,17 +242,12 @@ class ElectricityClient(private val cacheDir: File) {
     }
 
     private fun parseBill(
-        campus: ElectricityCampus,
         buildingLabel: String,
         room: String,
         json: JSONObject,
     ): ElectricityBill {
         val result = json.optJSONObject("result") ?: throw ElectricityException("账单信息为空")
-        val billName = result.optString("namEpayBill", "")
         val remark = result.optString("remark", "")
-        val amount = result.optString("totalAmt", "").ifEmpty {
-            result.optJSONObject("epayItem")?.optString("totalAmt", "").orEmpty()
-        }
         val details = mutableListOf<Pair<String, String>>()
         // 剩余度数在 feeDetails 的账单备注里，原文形如：
         // 「南充宿舍1栋0101，当前剩余度数：0.45, 缴清时间：2026-12-11 13:32:09」
@@ -304,18 +263,10 @@ class ElectricityClient(private val cacheDir: File) {
         val rawRemark = details.firstOrNull { it.first.contains("备注") }?.second?.ifEmpty { null }
             ?: remark
         val remarkText = extractRemain(rawRemark) ?: rawRemark
-        val payAmount = result.optString("payAmt", "").ifEmpty { amount }
         return ElectricityBill(
-            codEpay = campus.codEpay,
             buildingLabel = buildingLabel,
             room = room,
-            billName = billName,
             remark = remarkText,
-            amount = payAmount,
-            details = details,
-            billCacheKey = result.optString("billCacheKey", ""),
-            numEpayBill = result.optString("numEpayBill", ""),
-            amountRange = buildAmountRange(result),
         )
     }
 
@@ -353,18 +304,6 @@ class ElectricityClient(private val cacheDir: File) {
                 },
             )
             f.writeText(root.toString())
-        }
-    }
-
-    /** 充值区间文案：「0.00-200.00」；缺值时回退为「不限」。 */
-    private fun buildAmountRange(result: JSONObject): String {
-        val min = result.optString("minAmt", "").trim()
-        val max = result.optString("maxAmt", "").trim()
-        return when {
-            min.isNotEmpty() && max.isNotEmpty() -> "$min-$max"
-            min.isNotEmpty() -> "$min 起"
-            max.isNotEmpty() -> "不高于 $max"
-            else -> "不限"
         }
     }
 
