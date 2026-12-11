@@ -125,6 +125,12 @@ class ElectricityClient(private val cacheDir: File) {
         return "请于${startTime}至${endTime}期间进行缴费"
     }
 
+    /** 常规浏览器先在房间输入页完成验证，账单阶段也可能单独要求验证。 */
+    suspend fun fetchEntryCaptchaIfRequired(session: QuerySession): ElectricityCaptcha? =
+        withContext(Dispatchers.IO) {
+            if (loadSessionForm(session).optBoolean("openBankAccess")) null else fetchCaptcha(session)
+        }
+
     /**
      * 查询账单（加密接口）。若服务端要求验证码，抛出 [ElectricityException.needVerify]，
      * 调用方应先 [fetchCaptcha] + [verifyCaptcha] 再重试。
@@ -196,11 +202,12 @@ class ElectricityClient(private val cacheDir: File) {
     suspend fun verifyCaptcha(
         xPosition: Int,
         session: QuerySession,
+        confirmStage: Boolean,
     ): Boolean = withContext(Dispatchers.IO) {
         val payload = JSONObject().apply {
             put("xPosition", xPosition.toString())
-            // 账单查询返回 FL 后，缴费网页在 confirm 阶段验证并重查账单。
-            put("position", "confirm")
+            // 缴费网页只在账单阶段发送 position，房间输入页省略该字段。
+            if (confirmStage) put("position", "confirm")
         }
         val json = postEncrypted("/slider/verify", payload, session)
         json.optString("status", "") == "success"

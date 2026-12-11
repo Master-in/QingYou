@@ -97,6 +97,7 @@ private data class PendingElectricityQuery(
     val room: String,
     val session: ElectricityClient.QuerySession,
     val captcha: ElectricityCaptcha,
+    val confirmStage: Boolean,
     val message: String? = null,
 )
 
@@ -159,6 +160,22 @@ fun ElectricityScreen(onBack: () -> Unit) {
 
     LaunchedEffect(Unit) { loadCampus(campus) }
 
+    suspend fun requestBill(
+        building: String,
+        roomNo: String,
+        session: ElectricityClient.QuerySession,
+        canRequestConfirmation: Boolean = true,
+    ) {
+        try {
+            bill = client.queryBill(building, roomNo, session)
+        } catch (e: ElectricityException) {
+            if (!e.needVerify || !canRequestConfirmation) throw e
+            pending = PendingElectricityQuery(
+                building, roomNo, session, client.fetchCaptcha(session), confirmStage = true,
+            )
+        }
+    }
+
     fun doQuery() {
         val building = selectedBuilding ?: return
         val roomNo = room.trim()
@@ -175,13 +192,11 @@ fun ElectricityScreen(onBack: () -> Unit) {
             try {
                 val session = activeSession?.takeIf { it.campus == target && !it.isExpired() }
                     ?: client.newQuerySession(target).also { activeSession = it }
-                try {
-                    bill = client.queryBill(building, roomNo, session)
-                } catch (e: ElectricityException) {
-                    if (!e.needVerify) throw e
-                    pending = PendingElectricityQuery(
-                        building, roomNo, session, client.fetchCaptcha(session),
-                    )
+                val captcha = client.fetchEntryCaptchaIfRequired(session)
+                if (captcha == null) {
+                    requestBill(building, roomNo, session)
+                } else {
+                    pending = PendingElectricityQuery(building, roomNo, session, captcha, confirmStage = false)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -198,9 +213,9 @@ fun ElectricityScreen(onBack: () -> Unit) {
         loading = true
         queryJob = scope.launch {
             try {
-                val passed = client.verifyCaptcha(position, query.session)
+                val passed = client.verifyCaptcha(position, query.session, query.confirmStage)
                 if (passed) {
-                    bill = client.queryBill(query.building, query.room, query.session)
+                    requestBill(query.building, query.room, query.session, canRequestConfirmation = !query.confirmStage)
                 } else {
                     pending = query.copy(
                         captcha = client.fetchCaptcha(query.session),
