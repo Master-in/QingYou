@@ -291,6 +291,43 @@ fun ElectricityScreen(onBack: () -> Unit) {
                 }
             }
 
+            Spacer(Modifier.height(14.dp))
+            SettingsSectionTitle("充值", onWallpaper = true)
+            SettingsCard(transparentForWallpaper = true) {
+                Column(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Image(
+                        painter = painterResource(
+                            id = if (campus == ElectricityCampus.Chengdu) {
+                                R.drawable.electricity_qr_chengdu
+                            } else {
+                                R.drawable.electricity_qr_nanchong
+                            },
+                        ),
+                        contentDescription = "缴费二维码",
+                        modifier = Modifier
+                            .size(220.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White)
+                            .padding(8.dp),
+                    )
+                    Text(
+                        "微信扫描二维码充值",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = scheme.onSurface,
+                    )
+                    Text(
+                        "扫码后在微信内打开官方缴费页，可直接完成充值。",
+                        fontSize = 11.5.sp,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            }
+
             if (error != null) {
                 Spacer(Modifier.height(14.dp))
                 SettingsCard(transparentForWallpaper = true) {
@@ -347,42 +384,6 @@ fun ElectricityScreen(onBack: () -> Unit) {
                     }
                 }
 
-                Spacer(Modifier.height(14.dp))
-                SettingsSectionTitle("充值", onWallpaper = true)
-                SettingsCard(transparentForWallpaper = true) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Image(
-                            painter = painterResource(
-                                id = if (campus == ElectricityCampus.Chengdu) {
-                                    R.drawable.electricity_qr_chengdu
-                                } else {
-                                    R.drawable.electricity_qr_nanchong
-                                },
-                            ),
-                            contentDescription = "缴费二维码",
-                            modifier = Modifier
-                                .size(220.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White)
-                                .padding(8.dp),
-                        )
-                        Text(
-                            "微信扫描二维码充值",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = scheme.onSurface,
-                        )
-                        Text(
-                            "扫码后在微信内打开官方缴费页，可直接完成充值。",
-                            fontSize = 11.5.sp,
-                            color = scheme.onSurfaceVariant,
-                        )
-                    }
-                }
             }
 
             Spacer(Modifier.height(100.dp))
