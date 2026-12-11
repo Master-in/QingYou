@@ -2,14 +2,22 @@ package com.qingyou.swpu.data.net
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.SystemClock
+import android.util.AtomicFile
 import android.util.Base64
 import com.qingyou.swpu.data.model.ElectricityBill
 import com.qingyou.swpu.data.model.ElectricityBuilding
 import com.qingyou.swpu.data.model.ElectricityCampus
+import com.qingyou.swpu.data.model.ElectricityCampusInfo
 import com.qingyou.swpu.data.model.ElectricityCaptcha
 import com.qingyou.swpu.data.model.ElectricityException
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -17,9 +25,11 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -34,53 +44,78 @@ import java.util.concurrent.TimeUnit
  */
 class ElectricityClient(private val cacheDir: File) {
 
-    private val cookieStore = mutableListOf<Cookie>()
-
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .cookieJar(object : CookieJar {
+        .build()
+
+    private val cacheLock = Any()
+    private val metaFile = AtomicFile(File(cacheDir, "electricity_meta.json"))
+    private var cacheGeneration = 0L
+
+    /** 一次查询与对应的手动校验共用密钥和 Cookie。下一次查询重新建立会话。 */
+    class QuerySession internal constructor(http: OkHttpClient) {
+        internal val key = GmCrypto.newKey()
+        private val createdAt = SystemClock.elapsedRealtime()
+        private val cookies = mutableListOf<Cookie>()
+        private val cookieLock = Any()
+        internal val http = http.newBuilder().cookieJar(object : CookieJar {
             override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-                for (c in cookies) {
-                    cookieStore.removeAll { it.name == c.name && it.domain == c.domain }
-                    cookieStore.add(c)
+                synchronized(cookieLock) {
+                    for (cookie in cookies) {
+                        this@QuerySession.cookies.removeAll {
+                            it.name == cookie.name && it.domain == cookie.domain && it.path == cookie.path
+                        }
+                        if (cookie.expiresAt > System.currentTimeMillis()) {
+                            this@QuerySession.cookies.add(cookie)
+                        }
+                    }
                 }
             }
 
-            override fun loadForRequest(url: HttpUrl): List<Cookie> =
-                cookieStore.filter { it.matches(url) }
-        })
-        .build()
+            override fun loadForRequest(url: HttpUrl): List<Cookie> = synchronized(cookieLock) {
+                cookies.removeAll { it.expiresAt <= System.currentTimeMillis() }
+                cookies.filter { it.matches(url) }
+            }
+        }).build()
 
-    private fun metaFile(): File = File(cacheDir, "electricity_meta.json")
-
-    /** 页面级 SM4 会话 key：网页在加载时生成一次并全程复用，验证码状态也绑定在它上面。 */
-    @Volatile
-    private var sessionKey: String = GmCrypto.newKey()
-
-    /** 拉取楼栋列表（明文接口，无需加密）；按 codEpay 缓存 7 天。 */
-    suspend fun fetchBuildings(campus: ElectricityCampus): List<ElectricityBuilding> =
-        withContext(Dispatchers.IO) {
-            val cached = loadCachedBuildings(campus)
-            if (cached != null && cached.isNotEmpty()) return@withContext cached
-            val form = fetchForm(campus)
-            val buildings = parseBuildings(form)
-            if (buildings.isNotEmpty()) saveCachedBuildings(campus, buildings)
-            buildings
+        internal fun checkActive() {
+            if (SystemClock.elapsedRealtime() - createdAt >= QUERY_TTL_MS) {
+                throw ElectricityException("电费查询会话已过期，请重新查询")
+            }
         }
+    }
 
-    /** 缴费提示：优先用 remark，其次用可缴费时段。 */
-    suspend fun fetchNotice(campus: ElectricityCampus): String = withContext(Dispatchers.IO) {
-        runCatching {
-            val form = fetchForm(campus)
-            val remark = form.optString("remark", "")
-            if (remark.isNotEmpty()) return@runCatching remark
-            val start = form.optString("timeStart", "")
-            val end = form.optString("timeEnd", "")
-            if (start == "000000" && end == "240000") return@runCatching ""
-            "请于${formatHm(start)}至${formatHm(end)}期间进行缴费"
-        }.getOrDefault("")
+    fun newQuerySession(): QuerySession = QuerySession(http)
+
+    /** 单次表单请求同时获取楼栋和缴费提示。 */
+    suspend fun fetchCampusInfo(
+        campus: ElectricityCampus,
+        refresh: Boolean = false,
+    ): ElectricityCampusInfo = withContext(Dispatchers.IO) {
+        val generation = synchronized(cacheLock) {
+            if (!refresh) loadCachedInfo(campus)?.let { return@withContext it }
+            cacheGeneration
+        }
+        val form = fetchForm(campus)
+        val info = ElectricityCampusInfo(parseBuildings(form), parseNotice(form))
+        if (info.buildings.isEmpty()) throw ElectricityException("未获取到楼栋列表")
+        synchronized(cacheLock) {
+            ensureActive()
+            if (generation == cacheGeneration) saveCachedInfo(campus, info)
+        }
+        info
+    }
+
+    private fun parseNotice(form: JSONObject): String {
+        val remark = form.optString("remark", "").trim()
+        if (remark.isNotEmpty()) return remark
+        val start = form.optString("timeStart", "")
+        val end = form.optString("timeEnd", "")
+        if (start == "000000" && end == "240000") return ""
+        val startTime = formatHm(start) ?: return ""
+        val endTime = formatHm(end) ?: return ""
+        return "请于${startTime}至${endTime}期间进行缴费"
     }
 
     /**
@@ -91,6 +126,7 @@ class ElectricityClient(private val cacheDir: File) {
         campus: ElectricityCampus,
         buildingLabel: String,
         room: String,
+        session: QuerySession,
     ): ElectricityBill = withContext(Dispatchers.IO) {
         val payload = JSONObject().apply {
             put("codEpay", campus.codEpay)
@@ -99,7 +135,7 @@ class ElectricityClient(private val cacheDir: File) {
                 put("input2", room)
             })
         }
-        val json = postEncrypted("/transPay/getPayInfo", payload, campus)
+        val json = postEncrypted("/transPay/getPayInfo", payload, campus, session)
         when (json.optString("status", "")) {
             "success" -> parseBill(buildingLabel, room, json)
             "FL" -> throw ElectricityException("需要完成安全校验后才能查询", needVerify = true)
@@ -112,16 +148,18 @@ class ElectricityClient(private val cacheDir: File) {
                 }
                 throw ElectricityException(
                     msg.ifEmpty { "账单查询失败" },
-                    needVerify = msg.contains("图形验证码") || msg.contains("校验"),
+                    needVerify = msg.contains("图形验证码"),
                 )
             }
         }
     }
 
     /** 获取滑块验证图片（明文 GET，走加密包装以保持会话）。 */
-    suspend fun fetchCaptcha(campus: ElectricityCampus = ElectricityCampus.Nanchong): ElectricityCaptcha =
+    suspend fun fetchCaptcha(campus: ElectricityCampus, session: QuerySession): ElectricityCaptcha =
         withContext(Dispatchers.IO) {
-            val json = getEncryptedPath("/slider/getImage", campus)
+            session.checkActive()
+            val request = baseRequest("/slider/getImage", campus).get().build()
+            val json = executeJson(request, session.http)
             if (json.optString("status", "") != "success") {
                 throw ElectricityException("获取图形验证码失败，请稍后重试")
             }
@@ -129,57 +167,59 @@ class ElectricityClient(private val cacheDir: File) {
                 ?: throw ElectricityException("验证码数据为空")
             val bg = decodeDataUrl(result.optString("editOriImage", ""))
             val piece = decodeDataUrl(result.optString("newImage", ""))
-            if (bg == null || piece == null) throw ElectricityException("验证码图片解析失败")
-            ElectricityCaptcha(bg, piece)
+            if (bg == null || piece == null || piece.width >= bg.width || piece.height != bg.height) {
+                throw ElectricityException("验证码图片解析失败")
+            }
+            ElectricityCaptcha(bg, makePaddingTransparent(piece))
         }
 
-    /** 提交滑块结果（xPosition 为缺口在背景图中的 x 坐标）。 */
-    /**
-     * 提交滑块结果。[position] 必须是「接下来要调用的接口名」（queryInput / payMethod 等），
-     * 服务端按 position 记录已校验状态；网页里固定传 confirm 是因为它紧接着会重查页面。
-     */
+    /** 提交用户在验证码弹窗中选定的位置。 */
     suspend fun verifyCaptcha(
         xPosition: Int,
-        position: String = "queryInput",
-        campus: ElectricityCampus = ElectricityCampus.Nanchong,
+        campus: ElectricityCampus,
+        session: QuerySession,
     ): Boolean = withContext(Dispatchers.IO) {
         val payload = JSONObject().apply {
             put("xPosition", xPosition.toString())
-            put("position", position)
+            put("position", "queryInput")
         }
-        val json = postEncrypted("/slider/verify", payload, campus)
+        val json = postEncrypted("/slider/verify", payload, campus, session)
         json.optString("status", "") == "success"
     }
 
     /** 清空楼栋字典缓存。 */
     suspend fun clearCache() = withContext(Dispatchers.IO) {
-        runCatching { metaFile().delete() }
-        Unit
+        synchronized(cacheLock) {
+            cacheGeneration++
+            metaFile.delete()
+        }
     }
 
     // ---- 内部实现 ----
 
-    private fun fetchForm(campus: ElectricityCampus): JSONObject {
-        val json = postPlain("/epayItem/getItemsByEpayCode", JSONObject().put("codEpay", campus.codEpay))
+    private suspend fun fetchForm(campus: ElectricityCampus): JSONObject {
+        val json = postPlain("/epayItem/getItemsByEpayCode", JSONObject().put("codEpay", campus.codEpay), campus)
         if (json.optString("status", "") != "success") {
             throw ElectricityException("缴费项目信息加载失败")
         }
         return json.optJSONObject("result") ?: throw ElectricityException("缴费项目信息为空")
     }
 
-    private fun postPlain(path: String, payload: JSONObject): JSONObject {
+    private suspend fun postPlain(path: String, payload: JSONObject, campus: ElectricityCampus): JSONObject {
         val body = payload.toString().toRequestBody(JSON_MEDIA)
-        val req = baseRequest(path).post(body).build()
+        val req = baseRequest(path, campus).post(body).build()
         return executeJson(req)
     }
 
     /** 加密请求：请求体为 {data, cipher}，响应 encrypt 时解密。 */
-    private fun postEncrypted(
+    private suspend fun postEncrypted(
         path: String,
         payload: JSONObject,
         campus: ElectricityCampus,
+        session: QuerySession,
     ): JSONObject {
-        val key = sessionKey
+        session.checkActive()
+        val key = session.key
         val data = GmCrypto.sm4Encrypt(payload.toString(), key)
         val cipher = GmCrypto.sm2Encrypt(key)
         val body = JSONObject().apply {
@@ -187,12 +227,7 @@ class ElectricityClient(private val cacheDir: File) {
             put("cipher", cipher)
         }.toString().toRequestBody(JSON_MEDIA)
         val req = baseRequest(path, campus).post(body).build()
-        return decryptIfNeeded(executeJson(req), key)
-    }
-
-    private fun getEncryptedPath(path: String, campus: ElectricityCampus): JSONObject {
-        val req = baseRequest(path, campus).get().build()
-        return executeJson(req)
+        return decryptIfNeeded(executeJson(req, session.http), key)
     }
 
     private fun decryptIfNeeded(json: JSONObject, key: String): JSONObject {
@@ -215,13 +250,47 @@ class ElectricityClient(private val cacheDir: File) {
         .header("Referer", "https://enjoy.abchina.com/jf-open/payment/queryInput/${campus.codEpay}")
         .header("Accept", "application/json, text/plain, */*")
 
-    private fun executeJson(req: Request): JSONObject {
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw ElectricityException("电费服务返回错误（HTTP ${resp.code}）")
-            val text = resp.body.string()
-            return runCatching { JSONObject(text) }
-                .getOrElse { throw ElectricityException("电费服务返回内容无法解析") }
+    private suspend fun executeJson(req: Request, client: OkHttpClient = http): JSONObject =
+        suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(req)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = runCatching {
+                        response.use {
+                            if (it.code in listOf(401, 419, 440)) {
+                                throw ElectricityException("电费查询会话已过期，请重新查询")
+                            }
+                            if (!it.isSuccessful) {
+                                throw ElectricityException("电费服务返回错误（HTTP ${it.code}）")
+                            }
+                            val body = it.body.string()
+                            runCatching { JSONObject(body) }
+                                .getOrElse { throw ElectricityException("电费服务返回内容无法解析") }
+                        }
+                    }
+                    continuation.resumeWith(result)
+                }
+            })
         }
+
+    /** 只处理滑块图本身的填充色，原样保留它的宽度和纵向位置。 */
+    private fun makePaddingTransparent(piece: Bitmap): Bitmap {
+        val pixels = IntArray(piece.width * piece.height)
+        piece.getPixels(pixels, 0, piece.width, 0, 0, piece.width, piece.height)
+        for (index in pixels.indices) {
+            val pixel = pixels[index]
+            if ((pixel ushr 24) < 8 ||
+                ((pixel shr 16) and 255) < 12 && ((pixel shr 8) and 255) < 12 && (pixel and 255) < 12
+            ) {
+                pixels[index] = 0
+            }
+        }
+        return Bitmap.createBitmap(pixels, piece.width, piece.height, Bitmap.Config.ARGB_8888)
     }
 
     private fun decodeDataUrl(dataUrl: String): Bitmap? {
@@ -262,48 +331,45 @@ class ElectricityClient(private val cacheDir: File) {
         }
         val rawRemark = details.firstOrNull { it.first.contains("备注") }?.second?.ifEmpty { null }
             ?: remark
-        val remarkText = extractRemain(rawRemark) ?: rawRemark
         return ElectricityBill(
             buildingLabel = buildingLabel,
             room = room,
-            remark = remarkText,
+            remaining = extractRemain(rawRemark),
+            remark = rawRemark,
         )
     }
 
-    private fun loadCachedBuildings(campus: ElectricityCampus): List<ElectricityBuilding>? =
+    private fun loadCachedInfo(campus: ElectricityCampus): ElectricityCampusInfo? =
         runCatching {
-            val f = metaFile()
-            if (!f.exists()) return@runCatching null
-            val root = JSONObject(f.readText())
-            val entry = root.optJSONObject(campus.name) ?: return@runCatching null
-            if (System.currentTimeMillis() - entry.optLong("fetchedAt", 0L) > META_TTL_MS) {
-                return@runCatching null
-            }
-            val arr = entry.optJSONArray("items") ?: return@runCatching null
-            val list = mutableListOf<ElectricityBuilding>()
-            for (i in 0 until arr.length()) {
-                val label = arr.optString(i, "")
-                if (label.isNotEmpty()) list.add(ElectricityBuilding(label))
-            }
-            list
+            val entry = readCache().optJSONObject(campus.name) ?: return@runCatching null
+            if (!entry.has("notice") ||
+                System.currentTimeMillis() - entry.optLong("fetchedAt", 0L) !in 0..META_TTL_MS
+            ) return@runCatching null
+            val items = entry.getJSONArray("items")
+            val buildings = List(items.length()) { ElectricityBuilding(items.getString(it)) }
+            if (buildings.isEmpty()) return@runCatching null
+            ElectricityCampusInfo(buildings, entry.getString("notice"))
         }.getOrNull()
 
-    private fun saveCachedBuildings(campus: ElectricityCampus, buildings: List<ElectricityBuilding>) {
+    private fun readCache(): JSONObject =
+        runCatching { JSONObject(metaFile.readFully().decodeToString()) }.getOrDefault(JSONObject())
+
+    private fun saveCachedInfo(campus: ElectricityCampus, info: ElectricityCampusInfo) {
+        val entry = JSONObject().apply {
+            put("fetchedAt", System.currentTimeMillis())
+            put("items", JSONArray().apply { info.buildings.forEach { put(it.label) } })
+            put("notice", info.notice)
+        }
+        val bytes = readCache().put(campus.name, entry).toString().encodeToByteArray()
         runCatching {
-            val f = metaFile()
-            val root = if (f.exists()) {
-                runCatching { JSONObject(f.readText()) }.getOrDefault(JSONObject())
-            } else {
-                JSONObject()
+            val output = metaFile.startWrite()
+            try {
+                output.write(bytes)
+                metaFile.finishWrite(output)
+            } catch (e: IOException) {
+                metaFile.failWrite(output)
+                throw e
             }
-            root.put(
-                campus.name,
-                JSONObject().apply {
-                    put("fetchedAt", System.currentTimeMillis())
-                    put("items", JSONArray().apply { buildings.forEach { put(it.label) } })
-                },
-            )
-            f.writeText(root.toString())
         }
     }
 
@@ -319,8 +385,8 @@ class ElectricityClient(private val cacheDir: File) {
         return anyNumber
     }
 
-    private fun formatHm(value: String): String {
-        if (value.length < 4) return value
+    private fun formatHm(value: String): String? {
+        if (!value.matches(Regex("[0-9]{6}"))) return null
         val hh = value.substring(0, 2).trimStart('0').ifEmpty { "0" }
         return "$hh:${value.substring(2, 4)}"
     }
@@ -329,6 +395,7 @@ class ElectricityClient(private val cacheDir: File) {
         const val BASE_URL = "https://enjoy.abchina.com/jf-openweb"
         const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
         const val META_TTL_MS = 7L * 24 * 3600 * 1000
+        const val QUERY_TTL_MS = 10L * 60 * 1000
         val JSON_MEDIA = "application/json;charset=UTF-8".toMediaType()
     }
 }

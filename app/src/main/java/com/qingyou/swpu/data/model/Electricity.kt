@@ -23,16 +23,21 @@ data class ElectricityBuilding(
     val label: String,
 )
 
+data class ElectricityCampusInfo(
+    val buildings: List<ElectricityBuilding>,
+    val notice: String,
+)
+
 /** 查询页仅展示房间及剩余度数；充值交由官方二维码页面处理。 */
 data class ElectricityBill(
     val buildingLabel: String,
     val room: String,
+    val remaining: String? = null,
     val remark: String = "",
 )
 
 /**
- * 滑块验证码：bg 为带缺口的背景图，piece 为待拖动的小图（服务端返回竖向长条，
- * 其中非黑色区域的 y 区间就是缺口所在行，[CaptchaGeometry] 负责定位）。
+ * 滑块验证码：piece 是与背景等高、可水平拖动的图像。
  */
 data class ElectricityCaptcha(
     val bg: android.graphics.Bitmap,

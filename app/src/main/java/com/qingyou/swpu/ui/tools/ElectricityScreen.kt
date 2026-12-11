@@ -1,18 +1,30 @@
 package com.qingyou.swpu.ui.tools
 
+import android.Manifest
+import android.content.ContentValues
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,13 +39,17 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,6 +61,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -57,22 +75,30 @@ import com.qingyou.swpu.R
 import com.qingyou.swpu.data.model.ElectricityBill
 import com.qingyou.swpu.data.model.ElectricityBuilding
 import com.qingyou.swpu.data.model.ElectricityCampus
+import com.qingyou.swpu.data.model.ElectricityCaptcha
 import com.qingyou.swpu.data.model.ElectricityException
-import com.qingyou.swpu.data.net.CaptchaGeometry
+import com.qingyou.swpu.data.net.ElectricityClient
 import com.qingyou.swpu.ui.ScreenScaffold
 import com.qingyou.swpu.ui.settings.SettingsAccents
 import com.qingyou.swpu.ui.settings.SettingsCard
 import com.qingyou.swpu.ui.settings.SettingsPage
 import com.qingyou.swpu.ui.settings.SettingsSectionTitle
+import java.io.IOException
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/**
- * 宿舍电费页面（工具箱 → 宿舍电费）。
- *
- * 顶部切换成都 / 南充校区，中部选楼栋（列表来自缴费中心接口）+ 填房间号，
- * 查询后在卡片里展示剩余度数（从账单备注里抽出的数字）与应缴金额，确认后跳转支付。
- * 只用到项目已有的 Compose / Miuix 组件，不引入任何新依赖。
- */
+private data class PendingElectricityQuery(
+    val campus: ElectricityCampus,
+    val building: String,
+    val room: String,
+    val session: ElectricityClient.QuerySession,
+    val captcha: ElectricityCaptcha,
+    val message: String? = null,
+)
 
 @Composable
 fun ElectricityScreen(onBack: () -> Unit) {
@@ -93,12 +119,18 @@ fun ElectricityScreen(onBack: () -> Unit) {
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var bill by remember { mutableStateOf<ElectricityBill?>(null) }
+    var pending by remember { mutableStateOf<PendingElectricityQuery?>(null) }
+    var campusJob by remember { mutableStateOf<Job?>(null) }
+    var queryJob by remember { mutableStateOf<Job?>(null) }
+    var savingQr by remember { mutableStateOf(false) }
+    var permissionQr by remember { mutableStateOf<Int?>(null) }
+    val client = app.electricityClient
 
-
-
-    val client = remember { app.electricityClient }
-
-    fun loadCampus(target: ElectricityCampus) {
+    fun loadCampus(target: ElectricityCampus, refresh: Boolean = false) {
+        campusJob?.cancel()
+        queryJob?.cancel()
+        loading = false
+        pending = null
         buildings = emptyList()
         selectedBuilding = null
         buildingPickerOpen = false
@@ -106,80 +138,128 @@ fun ElectricityScreen(onBack: () -> Unit) {
         error = null
         notice = ""
         buildingsLoading = true
-        scope.launch {
-            runCatching { client.fetchBuildings(target) }
-                .onSuccess { list ->
-                    buildings = list
-                    selectedBuilding = list.firstOrNull()?.label
-                }
-                .onFailure { e ->
-                    error = e.message ?: "楼栋列表加载失败，请检查网络"
-                }
-            notice = runCatching { client.fetchNotice(target) }.getOrDefault("")
+        campusJob = scope.launch {
+            try {
+                val info = client.fetchCampusInfo(target, refresh)
+                buildings = info.buildings
+                selectedBuilding = buildings.firstOrNull()?.label
+                notice = info.notice
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "楼栋列表加载失败，请检查网络"
+            }
             buildingsLoading = false
         }
     }
 
     LaunchedEffect(Unit) { loadCampus(campus) }
 
-    fun performQuery(building: String, roomNo: String, captchaAttempt: Int = 0) {
-        loading = true
-        error = null
-        scope.launch {
-            runCatching { client.queryBill(campus, building, roomNo) }
-                .onSuccess { result ->
-                    bill = result
-                    loading = false
-                }
-                .onFailure { e ->
-                    val needVerify = e is ElectricityException && e.needVerify
-                    if (needVerify && captchaAttempt < 2) {
-                        // 自动过滑块：拉图 → 定位缺口 → 提交 → 重试（网页同样要求先校验）
-                        runCatching {
-                            val captcha = client.fetchCaptcha(campus)
-                            val x = CaptchaGeometry.solve(captcha)
-                                ?: throw ElectricityException("无法识别滑块位置")
-                            client.verifyCaptcha(x, position = "queryInput", campus = campus)
-                        }.onFailure { verifyError ->
-                            loading = false
-                            error = verifyError.message ?: "图形校验失败，请稍后重试"
-                        }.onSuccess { passed ->
-                            if (passed) {
-                                performQuery(building, roomNo, captchaAttempt + 1)
-                            } else {
-                                loading = false
-                                error = "图形校验未通过，请稍后重试"
-                            }
-                        }
-                    } else {
-                        loading = false
-                        error = when (e) {
-                            is ElectricityException -> e.message ?: "账单查询失败"
-                            else -> "网络请求异常，请检查网络后重试"
-                        }
-                    }
-                }
-        }
-    }
-
     fun doQuery() {
-        val building = selectedBuilding
+        val building = selectedBuilding ?: return
         val roomNo = room.trim()
-        if (building.isNullOrEmpty()) {
-            Toast.makeText(ctx, "请先选择楼栋", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (roomNo.isEmpty()) {
-            Toast.makeText(ctx, "请输入房间号", Toast.LENGTH_SHORT).show()
+        val target = campus
+        if (roomNo.isEmpty() || target == ElectricityCampus.Nanchong && roomNo.length != 4) {
+            val message = if (target == ElectricityCampus.Nanchong) "请输入 4 位房间号" else "请输入房间号"
+            Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
             return
         }
         bill = null
-        performQuery(building, roomNo)
+        error = null
+        loading = true
+        queryJob = scope.launch {
+            try {
+                val session = client.newQuerySession()
+                try {
+                    bill = client.queryBill(target, building, roomNo, session)
+                } catch (e: ElectricityException) {
+                    if (!e.needVerify) throw e
+                    pending = PendingElectricityQuery(
+                        target, building, roomNo, session, client.fetchCaptcha(target, session),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "账单查询失败，请稍后重试"
+            }
+            loading = false
+        }
     }
 
+    fun verify(query: PendingElectricityQuery, position: Int) {
+        pending = null
+        loading = true
+        queryJob = scope.launch {
+            try {
+                val passed = client.verifyCaptcha(position, query.campus, query.session)
+                if (passed) {
+                    bill = client.queryBill(query.campus, query.building, query.room, query.session)
+                } else {
+                    pending = query.copy(
+                        captcha = client.fetchCaptcha(query.campus, query.session),
+                        message = "验证未通过，请拖动新的滑块重试。",
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "图形校验失败，请重新查询"
+            }
+            loading = false
+        }
+    }
 
+    fun saveQr(drawable: Int) {
+        savingQr = true
+        scope.launch {
+            val message = try {
+                withContext(Dispatchers.IO) { saveElectricityQr(ctx, drawable) }
+                "已保存到相册，可在微信扫一扫中选取"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                "二维码保存失败，请重试"
+            }
+            savingQr = false
+            Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val requestStorage = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val drawable = permissionQr
+        permissionQr = null
+        if (granted && drawable != null) {
+            saveQr(drawable)
+        } else {
+            Toast.makeText(ctx, "需要存储权限才能保存二维码", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val qrDrawable = if (campus == ElectricityCampus.Chengdu) {
+        R.drawable.electricity_qr_chengdu
+    } else {
+        R.drawable.electricity_qr_nanchong
+    }
+
+    pending?.let { query ->
+        ElectricityCaptchaDialog(
+            query = query,
+            onDismiss = { pending = null },
+            onVerify = { verify(query, it) },
+        )
+    }
     ScreenScaffold(hideBottomBar = true, opaqueBackdrop = false) {
-        SettingsPage(title = "宿舍电费", onBack = onBack, allowWallpaper = true) {
+        SettingsPage(
+            title = "宿舍电费",
+            onBack = onBack,
+            allowWallpaper = true,
+            actions = {
+                IconButton(
+                    onClick = { loadCampus(campus, refresh = true) },
+                    enabled = !buildingsLoading && !loading && pending == null,
+                ) { Icon(Icons.Filled.Refresh, "刷新楼栋列表") }
+            },
+        ) {
             Spacer(Modifier.height(8.dp))
             SettingsSectionTitle("校区与房间", onWallpaper = true)
             SettingsCard(transparentForWallpaper = true) {
@@ -200,6 +280,7 @@ fun ElectricityScreen(onBack: () -> Unit) {
                                 onClick = {
                                     if (campus != item) {
                                         campus = item
+                                        room = ""
                                         loadCampus(item)
                                     }
                                 },
@@ -251,18 +332,24 @@ fun ElectricityScreen(onBack: () -> Unit) {
                         OutlinedTextField(
                             value = room,
                             onValueChange = { input ->
-                                room = input.filter { it.isLetterOrDigit() }.take(6)
+                                room = if (campus == ElectricityCampus.Nanchong) {
+                                    input.filter { it in '0'..'9' }.take(4)
+                                } else {
+                                    input
+                                }
                             },
                             singleLine = true,
                             placeholder = { Text("如 0101", fontSize = 13.sp) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = if (campus == ElectricityCampus.Nanchong) KeyboardType.Number else KeyboardType.Text,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
 
                     Button(
                         onClick = { doQuery() },
-                        enabled = !loading,
+                        enabled = !loading && !buildingsLoading && selectedBuilding != null,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = SettingsAccents.Orange,
@@ -315,10 +402,9 @@ fun ElectricityScreen(onBack: () -> Unit) {
                             )
                         }
 
-                        // 只展示剩余度数本身，账单备注原文/缴清时间等不展示
                         BillRow(
-                            label = "剩余度数",
-                            value = if (b.remark.isEmpty()) "未获取" else "${b.remark} 度",
+                            label = if (b.remaining == null && b.remark.isNotBlank()) "账单备注" else "剩余度数",
+                            value = b.remaining?.let { "$it 度" } ?: b.remark.ifBlank { "未获取" },
                             highlight = true,
                         )
                     }
@@ -358,13 +444,7 @@ fun ElectricityScreen(onBack: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Image(
-                        painter = painterResource(
-                            id = if (campus == ElectricityCampus.Chengdu) {
-                                R.drawable.electricity_qr_chengdu
-                            } else {
-                                R.drawable.electricity_qr_nanchong
-                            },
-                        ),
+                        painter = painterResource(qrDrawable),
                         contentDescription = "缴费二维码",
                         modifier = Modifier
                             .size(220.dp)
@@ -378,16 +458,106 @@ fun ElectricityScreen(onBack: () -> Unit) {
                         fontWeight = FontWeight.Medium,
                         color = scheme.onSurface,
                     )
-                    Text(
-                        "扫码后在微信内打开官方缴费页，可直接完成充值。",
-                        fontSize = 11.5.sp,
-                        color = scheme.onSurfaceVariant,
-                    )
+                    TextButton(
+                        enabled = !savingQr && permissionQr == null,
+                        onClick = {
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                                ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                permissionQr = qrDrawable
+                                requestStorage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                            } else {
+                                saveQr(qrDrawable)
+                            }
+                        },
+                    ) { Text(if (savingQr) "正在保存…" else "保存到相册") }
                 }
             }
 
             Spacer(Modifier.height(100.dp))
         }
+    }
+}
+
+@Composable
+private fun ElectricityCaptchaDialog(
+    query: PendingElectricityQuery,
+    onDismiss: () -> Unit,
+    onVerify: (Int) -> Unit,
+) {
+    val captcha = query.captcha
+    var position by remember(captcha) { mutableStateOf(0f) }
+    var moved by remember(captcha) { mutableStateOf(false) }
+    val maxPosition = (captcha.bg.width - captcha.piece.width).toFloat()
+    val background = remember(captcha) { captcha.bg.asImageBitmap() }
+    val piece = remember(captcha) { captcha.piece.asImageBitmap() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("图形验证码") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(query.message ?: "拖动滑块，让拼图对齐缺口。")
+                BoxWithConstraints(
+                    Modifier.fillMaxWidth().aspectRatio(captcha.bg.width.toFloat() / captcha.bg.height),
+                ) {
+                    val pixelWidth = maxWidth / captcha.bg.width.toFloat()
+                    Image(
+                        background,
+                        contentDescription = "验证码背景",
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.FillBounds,
+                    )
+                    Image(
+                        piece,
+                        contentDescription = null,
+                        modifier = Modifier.offset(x = pixelWidth * position)
+                            .width(pixelWidth * captcha.piece.width.toFloat()).fillMaxHeight(),
+                        contentScale = ContentScale.FillBounds,
+                    )
+                }
+                Slider(
+                    value = position,
+                    onValueChange = {
+                        position = it
+                        moved = true
+                    },
+                    valueRange = 0f..maxPosition,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onVerify(position.roundToInt()) }, enabled = moved) { Text("验证") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+private fun saveElectricityQr(context: Context, drawable: Int) {
+    val resolver = context.contentResolver
+    val campus = if (drawable == R.drawable.electricity_qr_chengdu) "成都" else "南充"
+    val modern = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, "轻柚-${campus}电费缴费码.png")
+        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        if (modern) {
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/QingYou")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+    }
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        ?: throw IOException("无法创建图片")
+    try {
+        val output = resolver.openOutputStream(uri) ?: throw IOException("无法写入图片")
+        output.use { stream ->
+            context.resources.openRawResource(drawable).use { it.copyTo(stream) }
+        }
+        if (modern) {
+            val published = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+            if (resolver.update(uri, published, null, null) == 0) throw IOException("无法保存图片")
+        }
+    } catch (e: Exception) {
+        runCatching { resolver.delete(uri, null, null) }
+        throw e
     }
 }
 
