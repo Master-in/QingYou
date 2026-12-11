@@ -55,6 +55,7 @@ import com.qingyou.swpu.data.model.ElectricityBill
 import com.qingyou.swpu.data.model.ElectricityBuilding
 import com.qingyou.swpu.data.model.ElectricityCampus
 import com.qingyou.swpu.data.model.ElectricityException
+import com.qingyou.swpu.data.net.CaptchaGeometry
 import com.qingyou.swpu.ui.ScreenScaffold
 import com.qingyou.swpu.ui.settings.SettingsAccents
 import com.qingyou.swpu.ui.settings.SettingsCard
@@ -119,6 +120,47 @@ fun ElectricityScreen(onBack: () -> Unit) {
 
     LaunchedEffect(Unit) { loadCampus(campus) }
 
+    fun performQuery(building: String, roomNo: String, captchaAttempt: Int = 0) {
+        loading = true
+        error = null
+        scope.launch {
+            runCatching { client.queryBill(campus, building, roomNo) }
+                .onSuccess { result ->
+                    bill = result
+                    amountText = result.amount
+                    loading = false
+                }
+                .onFailure { e ->
+                    val needVerify = e is ElectricityException && e.needVerify
+                    if (needVerify && captchaAttempt < 2) {
+                        // 自动过滑块：拉图 → 定位缺口 → 提交 → 重试（网页同样要求先校验）
+                        runCatching {
+                            val captcha = client.fetchCaptcha(campus)
+                            val x = CaptchaGeometry.solve(captcha)
+                                ?: throw ElectricityException("无法识别滑块位置")
+                            client.verifyCaptcha(x, position = "queryInput", campus = campus)
+                        }.onFailure { verifyError ->
+                            loading = false
+                            error = verifyError.message ?: "图形校验失败，请稍后重试"
+                        }.onSuccess { passed ->
+                            if (passed) {
+                                performQuery(building, roomNo, captchaAttempt + 1)
+                            } else {
+                                loading = false
+                                error = "图形校验未通过，请稍后重试"
+                            }
+                        }
+                    } else {
+                        loading = false
+                        error = when (e) {
+                            is ElectricityException -> e.message ?: "账单查询失败"
+                            else -> "网络请求异常，请检查网络后重试"
+                        }
+                    }
+                }
+        }
+    }
+
     fun doQuery() {
         val building = selectedBuilding
         val roomNo = room.trim()
@@ -130,23 +172,8 @@ fun ElectricityScreen(onBack: () -> Unit) {
             Toast.makeText(ctx, "请输入房间号", Toast.LENGTH_SHORT).show()
             return
         }
-        loading = true
-        error = null
         bill = null
-        scope.launch {
-            runCatching { client.queryBill(campus, building, roomNo) }
-                .onSuccess { result ->
-                    bill = result
-                    amountText = result.amount
-                }
-                .onFailure { e ->
-                    error = when (e) {
-                        is ElectricityException -> e.message ?: "账单查询失败"
-                        else -> "网络请求异常，请检查网络后重试"
-                    }
-                }
-            loading = false
-        }
+        performQuery(building, roomNo)
     }
 
     fun doPay() {

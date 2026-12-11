@@ -112,6 +112,9 @@ dependencies {
     // 弹层返回处理需要编译期可见（miuix-glass 以 implementation 引入该库）
     implementation("androidx.navigationevent:navigationevent-compose:1.2.0")
 
+    // 国密 SM2/SM4：宿舍电费接口走农行加密通道，需要国密算法加解密
+    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+
     // 测试
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation(platform("androidx.compose:compose-bom:2026.11.01"))

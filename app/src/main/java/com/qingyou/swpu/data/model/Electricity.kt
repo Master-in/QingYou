@@ -41,6 +41,15 @@ data class ElectricityBill(
     val rawData: String = "",
 )
 
+/**
+ * 滑块验证码：bg 为带缺口的背景图，piece 为待拖动的小图（服务端返回竖向长条，
+ * 其中非黑色区域的 y 区间就是缺口所在行，[CaptchaGeometry] 负责定位）。
+ */
+data class ElectricityCaptcha(
+    val bg: android.graphics.Bitmap,
+    val piece: android.graphics.Bitmap,
+)
+
 /** 电费接口异常：needVerify 表示服务端要求人机校验（网页会弹滑块）。 */
 class ElectricityException(
     message: String,
