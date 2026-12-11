@@ -67,7 +67,7 @@ import kotlinx.coroutines.launch
  * 宿舍电费页面（工具箱 → 宿舍电费）。
  *
  * 顶部切换成都 / 南充校区，中部选楼栋（列表来自缴费中心接口）+ 填房间号，
- * 查询后在卡片里展示剩余度数（账单备注）与应缴金额，确认后跳转支付。
+ * 查询后在卡片里展示剩余度数（从账单备注里抽出的数字）与应缴金额，确认后跳转支付。
  * 只用到项目已有的 Compose / Miuix 组件，不引入任何新依赖。
  */
 @Composable
@@ -185,7 +185,7 @@ fun ElectricityScreen(onBack: () -> Unit) {
         }
         paying = true
         scope.launch {
-            runCatching { client.createPayUrl(current, amount) }
+            runCatching { client.createPayUrl(current, amount, payType = "wap", campus = campus) }
                 .onSuccess { url ->
                     val opened = runCatching {
                         ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
@@ -361,16 +361,12 @@ fun ElectricityScreen(onBack: () -> Unit) {
                         if (b.billName.isNotEmpty()) {
                             Text(b.billName, fontSize = 13.sp, color = scheme.onSurfaceVariant)
                         }
+                        // 只展示剩余度数本身，账单备注原文/缴清时间等不展示
                         BillRow(
                             label = "剩余度数",
-                            value = b.remark.ifEmpty { "账单未提供" },
+                            value = if (b.remark.isEmpty()) "未获取" else "${b.remark} 度",
                             highlight = true,
                         )
-                        if (b.details.isNotEmpty()) {
-                            b.details.forEach { (name, value) ->
-                                BillRow(label = name, value = value)
-                            }
-                        }
                     }
                 }
 

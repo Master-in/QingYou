@@ -152,19 +152,26 @@ class ElectricityClient(private val cacheDir: File) {
     }
 
     /** 换取支付跳转链接。 */
-    suspend fun createPayUrl(bill: ElectricityBill, amount: String): String =
+    suspend fun createPayUrl(
+        bill: ElectricityBill,
+        amount: String,
+        payType: String = "wap",
+        campus: ElectricityCampus = ElectricityCampus.Nanchong,
+    ): String =
         withContext(Dispatchers.IO) {
             val payload = JSONObject().apply {
                 put("orderAmount", amount)
                 put("numEpayBill", bill.numEpayBill)
-                put("payType", "")
+                // 网页传的是当前选中的支付方式；农行手机端收银台对应 "wap"，
+            // 传空字符串会直接返回「支付方式不能为空」。
+            put("payType", payType)
                 put("billCacheKey", bill.billCacheKey)
                 put("userInput", JSONObject().apply {
                     put("inputAmt", "")
                     put("inputUnit", "")
                 })
             }
-            val json = postEncrypted("/transPay/createMerchantOrder", payload, ElectricityCampus.Nanchong)
+            val json = postEncrypted("/transPay/createMerchantOrder", payload, campus)
             if (json.optString("status", "") != "success") {
                 val result = json.opt("result")
                 val msg = if (result is JSONObject) result.optString("errorMessage", "") else ""
@@ -277,7 +284,9 @@ class ElectricityClient(private val cacheDir: File) {
             result.optJSONObject("epayItem")?.optString("totalAmt", "").orEmpty()
         }
         val details = mutableListOf<Pair<String, String>>()
-        // 账单备注（剩余度数）实际放在 feeDetails[].（sCpt=账单备注:, sVal=南充宿舍1栋0101，当前剩余度数：0.45）
+        // 剩余度数在 feeDetails 的账单备注里，原文形如：
+        // 「南充宿舍1栋0101，当前剩余度数：0.45, 缴清时间：2026-12-11 13:32:09」
+        // 页面只展示数字，所以这里先用正则抽出来，抽不到才回退整段备注。
         val feeDetails = result.optJSONArray("feeDetails")
         if (feeDetails != null) {
             for (i in 0 until feeDetails.length()) {
@@ -286,8 +295,9 @@ class ElectricityClient(private val cacheDir: File) {
                 if (name.isNotEmpty()) details.add(name to o.optString("sVal", ""))
             }
         }
-        val remarkText = details.firstOrNull { it.first.contains("备注") }?.second
+        val rawRemark = details.firstOrNull { it.first.contains("备注") }?.second?.ifEmpty { null }
             ?: remark
+        val remarkText = extractRemain(rawRemark) ?: rawRemark
         val payAmount = result.optString("payAmt", "").ifEmpty { amount }
         return ElectricityBill(
             codEpay = campus.codEpay,
@@ -337,6 +347,18 @@ class ElectricityClient(private val cacheDir: File) {
             )
             f.writeText(root.toString())
         }
+    }
+
+    /** 从「当前剩余度数：0.45」这类文案里抽出纯数字。 */
+    private fun extractRemain(text: String): String? {
+        if (text.isEmpty()) return null
+        val labeled = Regex("""(?:剩余|可用)(?:度数|电量|余额)?\s*[:：]?\s*(-?\d+(?:\.\d+)?)""")
+            .find(text)?.groupValues?.getOrNull(1)
+        if (!labeled.isNullOrEmpty()) return labeled
+        // 兜底：取「度数」后第一个小数/整数
+        val anyNumber = Regex("""度数[^\d-]*(-?\d+(?:\.\d+)?)""")
+            .find(text)?.groupValues?.getOrNull(1)
+        return anyNumber
     }
 
     private fun formatHm(value: String): String {
