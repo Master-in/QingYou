@@ -16,6 +16,10 @@ enum class ElectricityCampus(
 ) {
     Chengdu("成都校区", "JF-EPAY2018071139429"),
     Nanchong("南充校区", "JF-EPAY2024061913483"),
+    ;
+
+    val officialQueryUrl: String
+        get() = "https://enjoy.abchina.com/jf-open/payment/queryInput/$codEpay"
 }
 
 /** 楼栋下拉项：label 就是提交给接口的 input1 值。 */

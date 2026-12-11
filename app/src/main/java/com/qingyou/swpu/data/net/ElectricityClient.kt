@@ -15,6 +15,8 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
@@ -53,9 +55,11 @@ class ElectricityClient(private val cacheDir: File) {
     private val metaFile = AtomicFile(File(cacheDir, "electricity_meta.json"))
     private var cacheGeneration = 0L
 
-    /** 一次查询与对应的手动校验共用密钥和 Cookie。下一次查询重新建立会话。 */
-    class QuerySession internal constructor(http: OkHttpClient) {
+    /** 一个校区页面的表单、查询和手动校验共用密钥与 Cookie。 */
+    class QuerySession internal constructor(val campus: ElectricityCampus, http: OkHttpClient) {
         internal val key = GmCrypto.newKey()
+        internal val formLock = Mutex()
+        internal var form: JSONObject? = null
         private val createdAt = SystemClock.elapsedRealtime()
         private val cookies = mutableListOf<Cookie>()
         private val cookieLock = Any()
@@ -79,25 +83,28 @@ class ElectricityClient(private val cacheDir: File) {
             }
         }).build()
 
+        fun isExpired(): Boolean = SystemClock.elapsedRealtime() - createdAt >= QUERY_TTL_MS
+
         internal fun checkActive() {
-            if (SystemClock.elapsedRealtime() - createdAt >= QUERY_TTL_MS) {
+            if (isExpired()) {
                 throw ElectricityException("电费查询会话已过期，请重新查询")
             }
         }
     }
 
-    fun newQuerySession(): QuerySession = QuerySession(http)
+    fun newQuerySession(campus: ElectricityCampus): QuerySession = QuerySession(campus, http)
 
     /** 单次表单请求同时获取楼栋和缴费提示。 */
     suspend fun fetchCampusInfo(
-        campus: ElectricityCampus,
+        session: QuerySession,
         refresh: Boolean = false,
     ): ElectricityCampusInfo = withContext(Dispatchers.IO) {
+        val campus = session.campus
         val generation = synchronized(cacheLock) {
             if (!refresh) loadCachedInfo(campus)?.let { return@withContext it }
             cacheGeneration
         }
-        val form = fetchForm(campus)
+        val form = loadSessionForm(session)
         val info = ElectricityCampusInfo(parseBuildings(form), parseNotice(form))
         if (info.buildings.isEmpty()) throw ElectricityException("未获取到楼栋列表")
         synchronized(cacheLock) {
@@ -123,42 +130,54 @@ class ElectricityClient(private val cacheDir: File) {
      * 调用方应先 [fetchCaptcha] + [verifyCaptcha] 再重试。
      */
     suspend fun queryBill(
-        campus: ElectricityCampus,
         buildingLabel: String,
         room: String,
         session: QuerySession,
     ): ElectricityBill = withContext(Dispatchers.IO) {
+        val form = loadSessionForm(session)
+        val building = parseBuildings(form).firstOrNull { it.label == buildingLabel }
+            ?: throw ElectricityException("楼栋列表已更新，请刷新后重新选择")
+        val campus = session.campus
         val payload = JSONObject().apply {
             put("codEpay", campus.codEpay)
             put("userInput", JSONObject().apply {
-                put("input1", buildingLabel)
+                put("input1", building.label)
                 put("input2", room)
             })
         }
-        val json = postEncrypted("/transPay/getPayInfo", payload, campus, session)
+        val json = postEncrypted("/transPay/getPayInfo", payload, session)
+        val result = json.optJSONObject("result")
+        val encryptedDetails = result?.opt("data") as? String
+        if (result != null && !encryptedDetails.isNullOrBlank()) {
+            val details = decryptObject(encryptedDetails, session.key)
+            for (key in details.keys()) result.put(key, details.get(key))
+        }
         when (json.optString("status", "")) {
             "success" -> parseBill(buildingLabel, room, json)
             "FL" -> throw ElectricityException("需要完成安全校验后才能查询", needVerify = true)
             else -> {
-                val result = json.opt("result")
-                val msg = if (result is JSONObject) {
+                val msg = if (result != null) {
                     result.optString("errMsg", "").ifEmpty { result.optString("errorMessage", "") }
                 } else {
-                    result?.toString().orEmpty()
+                    (json.opt("result") as? String).orEmpty()
                 }
                 throw ElectricityException(
-                    msg.ifEmpty { "账单查询失败" },
+                    if (msg.contains("第三方返回的交易报文为空")) {
+                        "缴费服务未返回账单。请核对楼栋和房间号，或打开农行官方页面查询。"
+                    } else {
+                        msg.ifEmpty { "账单查询失败" }
+                    },
                     needVerify = msg.contains("图形验证码"),
                 )
             }
         }
     }
 
-    /** 获取滑块验证图片（明文 GET，走加密包装以保持会话）。 */
-    suspend fun fetchCaptcha(campus: ElectricityCampus, session: QuerySession): ElectricityCaptcha =
+    /** 在当前缴费会话中获取手动验证图片。 */
+    suspend fun fetchCaptcha(session: QuerySession): ElectricityCaptcha =
         withContext(Dispatchers.IO) {
             session.checkActive()
-            val request = baseRequest("/slider/getImage", campus).get().build()
+            val request = baseRequest("/slider/getImage", session.campus).get().build()
             val json = executeJson(request, session.http)
             if (json.optString("status", "") != "success") {
                 throw ElectricityException("获取图形验证码失败，请稍后重试")
@@ -176,14 +195,14 @@ class ElectricityClient(private val cacheDir: File) {
     /** 提交用户在验证码弹窗中选定的位置。 */
     suspend fun verifyCaptcha(
         xPosition: Int,
-        campus: ElectricityCampus,
         session: QuerySession,
     ): Boolean = withContext(Dispatchers.IO) {
         val payload = JSONObject().apply {
             put("xPosition", xPosition.toString())
-            put("position", "queryInput")
+            // 账单查询返回 FL 后，缴费网页在 confirm 阶段验证并重查账单。
+            put("position", "confirm")
         }
-        val json = postEncrypted("/slider/verify", payload, campus, session)
+        val json = postEncrypted("/slider/verify", payload, session)
         json.optString("status", "") == "success"
     }
 
@@ -197,25 +216,34 @@ class ElectricityClient(private val cacheDir: File) {
 
     // ---- 内部实现 ----
 
-    private suspend fun fetchForm(campus: ElectricityCampus): JSONObject {
-        val json = postPlain("/epayItem/getItemsByEpayCode", JSONObject().put("codEpay", campus.codEpay), campus)
+    private suspend fun loadSessionForm(session: QuerySession): JSONObject = session.formLock.withLock {
+        session.checkActive()
+        session.form?.let { return@withLock it }
+
+        val campus = session.campus
+        val landing = Request.Builder()
+            .url(campus.officialQueryUrl)
+            .header("User-Agent", UA)
+            .build()
+        // 先打开官方入口，再用同一个 CookieJar 读取表单并查询账单。
+        execute(landing, session.http) { Unit }
+        val payload = JSONObject().put("codEpay", campus.codEpay)
+        val request = baseRequest("/epayItem/getItemsByEpayCode", campus)
+            .post(payload.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        val json = executeJson(request, session.http)
         if (json.optString("status", "") != "success") {
             throw ElectricityException("缴费项目信息加载失败")
         }
-        return json.optJSONObject("result") ?: throw ElectricityException("缴费项目信息为空")
-    }
-
-    private suspend fun postPlain(path: String, payload: JSONObject, campus: ElectricityCampus): JSONObject {
-        val body = payload.toString().toRequestBody(JSON_MEDIA)
-        val req = baseRequest(path, campus).post(body).build()
-        return executeJson(req)
+        val form = json.optJSONObject("result") ?: throw ElectricityException("缴费项目信息为空")
+        session.form = form
+        form
     }
 
     /** 加密请求：请求体为 {data, cipher}，响应 encrypt 时解密。 */
     private suspend fun postEncrypted(
         path: String,
         payload: JSONObject,
-        campus: ElectricityCampus,
         session: QuerySession,
     ): JSONObject {
         session.checkActive()
@@ -226,7 +254,7 @@ class ElectricityClient(private val cacheDir: File) {
             put("data", data)
             put("cipher", cipher)
         }.toString().toRequestBody(JSON_MEDIA)
-        val req = baseRequest(path, campus).post(body).build()
+        val req = baseRequest(path, session.campus).post(body).build()
         return decryptIfNeeded(executeJson(req, session.http), key)
     }
 
@@ -234,6 +262,10 @@ class ElectricityClient(private val cacheDir: File) {
         if (json.optString("status", "") != "encrypt") return json
         val cipherText = json.optString("result", "")
         if (cipherText.isEmpty()) return json
+        return decryptObject(cipherText, key)
+    }
+
+    private fun decryptObject(cipherText: String, key: String): JSONObject {
         val plain = runCatching { GmCrypto.sm4Decrypt(cipherText, key) }
             .getOrElse { throw ElectricityException("响应解密失败") }
         return runCatching { JSONObject(plain) }
@@ -247,10 +279,17 @@ class ElectricityClient(private val cacheDir: File) {
         .url(BASE_URL + path)
         .header("User-Agent", UA)
         .header("Origin", "https://enjoy.abchina.com")
-        .header("Referer", "https://enjoy.abchina.com/jf-open/payment/queryInput/${campus.codEpay}")
+        .header("Referer", campus.officialQueryUrl)
         .header("Accept", "application/json, text/plain, */*")
 
-    private suspend fun executeJson(req: Request, client: OkHttpClient = http): JSONObject =
+    private suspend fun executeJson(req: Request, client: OkHttpClient): JSONObject =
+        execute(req, client) { response ->
+            val body = response.body.string()
+            runCatching { JSONObject(body) }
+                .getOrElse { throw ElectricityException("电费服务返回内容无法解析") }
+        }
+
+    private suspend fun <T> execute(req: Request, client: OkHttpClient, read: (Response) -> T): T =
         suspendCancellableCoroutine { continuation ->
             val call = client.newCall(req)
             continuation.invokeOnCancellation { call.cancel() }
@@ -268,9 +307,7 @@ class ElectricityClient(private val cacheDir: File) {
                             if (!it.isSuccessful) {
                                 throw ElectricityException("电费服务返回错误（HTTP ${it.code}）")
                             }
-                            val body = it.body.string()
-                            runCatching { JSONObject(body) }
-                                .getOrElse { throw ElectricityException("电费服务返回内容无法解析") }
+                            read(it)
                         }
                     }
                     continuation.resumeWith(result)

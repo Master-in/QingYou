@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -92,7 +93,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private data class PendingElectricityQuery(
-    val campus: ElectricityCampus,
     val building: String,
     val room: String,
     val session: ElectricityClient.QuerySession,
@@ -103,6 +103,7 @@ private data class PendingElectricityQuery(
 @Composable
 fun ElectricityScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val app = QingYouApplication.deps(ctx)
     val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
@@ -120,6 +121,7 @@ fun ElectricityScreen(onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var bill by remember { mutableStateOf<ElectricityBill?>(null) }
     var pending by remember { mutableStateOf<PendingElectricityQuery?>(null) }
+    var activeSession by remember { mutableStateOf<ElectricityClient.QuerySession?>(null) }
     var campusJob by remember { mutableStateOf<Job?>(null) }
     var queryJob by remember { mutableStateOf<Job?>(null) }
     var savingQr by remember { mutableStateOf(false) }
@@ -138,9 +140,11 @@ fun ElectricityScreen(onBack: () -> Unit) {
         error = null
         notice = ""
         buildingsLoading = true
+        val session = client.newQuerySession(target)
+        activeSession = session
         campusJob = scope.launch {
             try {
-                val info = client.fetchCampusInfo(target, refresh)
+                val info = client.fetchCampusInfo(session, refresh)
                 buildings = info.buildings
                 selectedBuilding = buildings.firstOrNull()?.label
                 notice = info.notice
@@ -169,18 +173,20 @@ fun ElectricityScreen(onBack: () -> Unit) {
         loading = true
         queryJob = scope.launch {
             try {
-                val session = client.newQuerySession()
+                val session = activeSession?.takeIf { it.campus == target && !it.isExpired() }
+                    ?: client.newQuerySession(target).also { activeSession = it }
                 try {
-                    bill = client.queryBill(target, building, roomNo, session)
+                    bill = client.queryBill(building, roomNo, session)
                 } catch (e: ElectricityException) {
                     if (!e.needVerify) throw e
                     pending = PendingElectricityQuery(
-                        target, building, roomNo, session, client.fetchCaptcha(target, session),
+                        building, roomNo, session, client.fetchCaptcha(session),
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                activeSession = null
                 error = e.message ?: "账单查询失败，请稍后重试"
             }
             loading = false
@@ -192,18 +198,19 @@ fun ElectricityScreen(onBack: () -> Unit) {
         loading = true
         queryJob = scope.launch {
             try {
-                val passed = client.verifyCaptcha(position, query.campus, query.session)
+                val passed = client.verifyCaptcha(position, query.session)
                 if (passed) {
-                    bill = client.queryBill(query.campus, query.building, query.room, query.session)
+                    bill = client.queryBill(query.building, query.room, query.session)
                 } else {
                     pending = query.copy(
-                        captcha = client.fetchCaptcha(query.campus, query.session),
+                        captcha = client.fetchCaptcha(query.session),
                         message = "验证未通过，请拖动新的滑块重试。",
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                activeSession = null
                 error = e.message ?: "图形校验失败，请重新查询"
             }
             loading = false
@@ -431,6 +438,14 @@ fun ElectricityScreen(onBack: () -> Unit) {
                             fontSize = 13.sp,
                             color = scheme.onSurfaceVariant,
                         )
+                        TextButton(
+                            onClick = {
+                                runCatching { uriHandler.openUri(campus.officialQueryUrl) }
+                                    .onFailure {
+                                        Toast.makeText(ctx, "无法打开浏览器", Toast.LENGTH_SHORT).show()
+                                    }
+                            },
+                        ) { Text("打开农行官方查询") }
                     }
                 }
             }
