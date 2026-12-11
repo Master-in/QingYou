@@ -291,6 +291,64 @@ fun ElectricityScreen(onBack: () -> Unit) {
                 }
             }
 
+            bill?.let { b ->
+                Spacer(Modifier.height(14.dp))
+                SettingsSectionTitle("账单信息", onWallpaper = true)
+                SettingsCard(transparentForWallpaper = true) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Filled.Bolt,
+                                null,
+                                Modifier.size(18.dp),
+                                tint = SettingsAccents.Orange,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "${b.buildingLabel} · ${b.room}",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.onSurface,
+                            )
+                        }
+
+                        // 只展示剩余度数本身，账单备注原文/缴清时间等不展示
+                        BillRow(
+                            label = "剩余度数",
+                            value = if (b.remark.isEmpty()) "未获取" else "${b.remark} 度",
+                            highlight = true,
+                        )
+                    }
+                }
+
+            }
+
+            if (error != null) {
+                Spacer(Modifier.height(14.dp))
+                SettingsCard(transparentForWallpaper = true) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(
+                            Icons.Outlined.ErrorOutline,
+                            null,
+                            Modifier.size(34.dp),
+                            tint = SettingsAccents.Orange,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            error ?: "",
+                            fontSize = 13.sp,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
             Spacer(Modifier.height(14.dp))
             SettingsSectionTitle("充值", onWallpaper = true)
             SettingsCard(transparentForWallpaper = true) {
@@ -326,64 +384,6 @@ fun ElectricityScreen(onBack: () -> Unit) {
                         color = scheme.onSurfaceVariant,
                     )
                 }
-            }
-
-            if (error != null) {
-                Spacer(Modifier.height(14.dp))
-                SettingsCard(transparentForWallpaper = true) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Icon(
-                            Icons.Outlined.ErrorOutline,
-                            null,
-                            Modifier.size(34.dp),
-                            tint = SettingsAccents.Orange,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            error ?: "",
-                            fontSize = 13.sp,
-                            color = scheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-
-            bill?.let { b ->
-                Spacer(Modifier.height(14.dp))
-                SettingsSectionTitle("账单信息", onWallpaper = true)
-                SettingsCard(transparentForWallpaper = true) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Filled.Bolt,
-                                null,
-                                Modifier.size(18.dp),
-                                tint = SettingsAccents.Orange,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "${b.buildingLabel} · ${b.room}",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = scheme.onSurface,
-                            )
-                        }
-
-                        // 只展示剩余度数本身，账单备注原文/缴清时间等不展示
-                        BillRow(
-                            label = "剩余度数",
-                            value = if (b.remark.isEmpty()) "未获取" else "${b.remark} 度",
-                            highlight = true,
-                        )
-                    }
-                }
-
             }
 
             Spacer(Modifier.height(100.dp))
