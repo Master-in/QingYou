@@ -70,9 +70,16 @@ import kotlinx.coroutines.launch
  * 查询后在卡片里展示剩余度数（从账单备注里抽出的数字）与应缴金额，确认后跳转支付。
  * 只用到项目已有的 Compose / Miuix 组件，不引入任何新依赖。
  */
-/** 支付渠道：微信与浏览器（农行手机收银台）。 */
+/**
+ * 支付渠道。
+ *
+ * 微信没有「外部 App 直接唤起微信内置浏览器打开任意 URL」的公开 scheme，
+ * `weixin://dl/business` 只能打开已认证的小程序，与本项目无关。
+ * 因此微信渠道的实现是：用系统分享（ACTION_SEND）把收银台链接发到微信，
+ * 用户在微信里点开后即处于微信内置浏览器，可直接用微信支付。
+ */
 enum class PayChannel(val label: String, val apiValue: String) {
-    WeChat("微信", "wechat"),
+    WeChat("微信", "wap"),
     Browser("浏览器", "wap"),
 }
 
@@ -185,6 +192,28 @@ fun ElectricityScreen(onBack: () -> Unit) {
         performQuery(building, roomNo)
     }
 
+    /** 系统分享到微信：用户点开后收银台即在微信内置浏览器中打开。 */
+    fun shareToWeChat(url: String) {
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_SUBJECT, "宿舍电费充值")
+            putExtra(android.content.Intent.EXTRA_TEXT, "轻柚电费充值收银台：$url")
+        }
+        // 先尝试直接拉起微信（分享面板里会命中微信），失败再退到通用分享面板
+        val direct = android.content.Intent(send).apply {
+            setPackage("com.tencent.mm")
+        }
+        val ok = runCatching { ctx.startActivity(direct) }.isSuccess ||
+            runCatching {
+                ctx.startActivity(android.content.Intent.createChooser(send, "选择微信打开收银台"))
+            }.isSuccess
+        if (ok) {
+            Toast.makeText(ctx, "请在微信中点开这条链接完成支付", Toast.LENGTH_LONG).show()
+        } else {
+            Toast.makeText(ctx, "无法唤起微信，请手动复制链接到微信中打开", Toast.LENGTH_LONG).show()
+        }
+    }
+
     fun doPay() {
         val current = bill ?: return
         val amount = amountText.trim()
@@ -196,10 +225,14 @@ fun ElectricityScreen(onBack: () -> Unit) {
         scope.launch {
             runCatching { client.createPayUrl(current, amount, payType = payChannel.apiValue, campus = campus) }
                 .onSuccess { url ->
-                    val opened = runCatching {
-                        ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
-                    }.isSuccess
-                    if (!opened) Toast.makeText(ctx, "无法打开支付页面", Toast.LENGTH_SHORT).show()
+                    if (payChannel == PayChannel.WeChat) {
+                        shareToWeChat(url)
+                    } else {
+                        val opened = runCatching {
+                            ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                        }.isSuccess
+                        if (!opened) Toast.makeText(ctx, "无法打开支付页面", Toast.LENGTH_SHORT).show()
+                    }
                 }
                 .onFailure { e ->
                     Toast.makeText(ctx, e.message ?: "下单失败，请稍后重试", Toast.LENGTH_SHORT).show()
@@ -423,7 +456,7 @@ fun ElectricityScreen(onBack: () -> Unit) {
                         }
                         if (payChannel == PayChannel.WeChat) {
                             Text(
-                                "微信渠道需要在微信内打开收银台；若无法唤起，请改用浏览器支付。",
+                                "会先把收银台链接分享到微信，点开后即在微信内置浏览器中完成支付。",
                                 fontSize = 11.5.sp,
                                 color = scheme.onSurfaceVariant,
                             )
@@ -447,7 +480,11 @@ fun ElectricityScreen(onBack: () -> Unit) {
                                 Spacer(Modifier.width(8.dp))
                                 Text("正在创建订单…", fontSize = 14.sp)
                             } else {
-                                Text("确认充值并打开支付", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                    if (payChannel == PayChannel.WeChat) "确认充值并分享到微信" else "确认充值并打开支付",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
                             }
                         }
                         Text(
