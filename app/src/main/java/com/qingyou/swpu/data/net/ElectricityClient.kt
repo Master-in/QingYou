@@ -171,7 +171,13 @@ class ElectricityClient(private val cacheDir: File) {
                     put("inputUnit", "")
                 })
             }
-            val json = postEncrypted("/transPay/createMerchantOrder", payload, campus)
+            var json = postEncrypted("/transPay/createMerchantOrder", payload, campus)
+            if (json.optString("status", "") != "success" && payType == "wechat") {
+                // 微信渠道要求 openid（只有微信内置浏览器才有），App 内通常拿不到；
+                // 失败时自动回退到浏览器收银台，避免用户卡在“下单失败”。
+                payload.put("payType", "wap")
+                json = postEncrypted("/transPay/createMerchantOrder", payload, campus)
+            }
             if (json.optString("status", "") != "success") {
                 val result = json.opt("result")
                 val msg = if (result is JSONObject) result.optString("errorMessage", "") else ""
@@ -309,6 +315,7 @@ class ElectricityClient(private val cacheDir: File) {
             details = details,
             billCacheKey = result.optString("billCacheKey", ""),
             numEpayBill = result.optString("numEpayBill", ""),
+            amountRange = buildAmountRange(result),
         )
     }
 
@@ -346,6 +353,18 @@ class ElectricityClient(private val cacheDir: File) {
                 },
             )
             f.writeText(root.toString())
+        }
+    }
+
+    /** 充值区间文案：「0.00-200.00」；缺值时回退为「不限」。 */
+    private fun buildAmountRange(result: JSONObject): String {
+        val min = result.optString("minAmt", "").trim()
+        val max = result.optString("maxAmt", "").trim()
+        return when {
+            min.isNotEmpty() && max.isNotEmpty() -> "$min-$max"
+            min.isNotEmpty() -> "$min 起"
+            max.isNotEmpty() -> "不高于 $max"
+            else -> "不限"
         }
     }
 

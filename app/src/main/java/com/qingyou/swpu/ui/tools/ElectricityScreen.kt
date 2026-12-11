@@ -70,6 +70,12 @@ import kotlinx.coroutines.launch
  * 查询后在卡片里展示剩余度数（从账单备注里抽出的数字）与应缴金额，确认后跳转支付。
  * 只用到项目已有的 Compose / Miuix 组件，不引入任何新依赖。
  */
+/** 支付渠道：微信与浏览器（农行手机收银台）。 */
+enum class PayChannel(val label: String, val apiValue: String) {
+    WeChat("微信", "wechat"),
+    Browser("浏览器", "wap"),
+}
+
 @Composable
 fun ElectricityScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
@@ -91,6 +97,8 @@ fun ElectricityScreen(onBack: () -> Unit) {
     var bill by remember { mutableStateOf<ElectricityBill?>(null) }
 
     var amountText by remember { mutableStateOf("") }
+    var rangeHint by remember { mutableStateOf("0.00-200.00") }
+    var payChannel by remember { mutableStateOf(PayChannel.Browser) }
     var paying by remember { mutableStateOf(false) }
 
     val client = remember { app.electricityClient }
@@ -128,6 +136,7 @@ fun ElectricityScreen(onBack: () -> Unit) {
                 .onSuccess { result ->
                     bill = result
                     amountText = result.amount
+                    rangeHint = result.amountRange
                     loading = false
                 }
                 .onFailure { e ->
@@ -185,7 +194,7 @@ fun ElectricityScreen(onBack: () -> Unit) {
         }
         paying = true
         scope.launch {
-            runCatching { client.createPayUrl(current, amount, payType = "wap", campus = campus) }
+            runCatching { client.createPayUrl(current, amount, payType = payChannel.apiValue, campus = campus) }
                 .onSuccess { url ->
                     val opened = runCatching {
                         ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
@@ -358,9 +367,7 @@ fun ElectricityScreen(onBack: () -> Unit) {
                                 color = scheme.onSurface,
                             )
                         }
-                        if (b.billName.isNotEmpty()) {
-                            Text(b.billName, fontSize = 13.sp, color = scheme.onSurfaceVariant)
-                        }
+
                         // 只展示剩余度数本身，账单备注原文/缴清时间等不展示
                         BillRow(
                             label = "剩余度数",
@@ -389,10 +396,38 @@ fun ElectricityScreen(onBack: () -> Unit) {
                                 amountText = input.filter { it.isDigit() || it == '.' }.take(10)
                             },
                             singleLine = true,
-                            placeholder = { Text("如 50", fontSize = 13.sp) },
+                            placeholder = {
+                                Text(
+                                    "金额范围:" + rangeHint,
+                                    fontSize = 13.sp,
+                                )
+                            },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        Text(
+                            "支付渠道",
+                            fontSize = 12.5.sp,
+                            color = scheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PayChannel.entries.forEach { channel ->
+                                CampusPill(
+                                    label = channel.label,
+                                    selected = payChannel == channel,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { payChannel = channel },
+                                )
+                            }
+                        }
+                        if (payChannel == PayChannel.WeChat) {
+                            Text(
+                                "微信渠道需要在微信内打开收银台；若无法唤起，请改用浏览器支付。",
+                                fontSize = 11.5.sp,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
                         Button(
                             onClick = { doPay() },
                             enabled = !paying && b.billCacheKey.isNotEmpty(),

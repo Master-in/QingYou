@@ -38,6 +38,8 @@ data class ElectricityBill(
     val billCacheKey: String = "",
     val numEpayBill: String = "",
     val payMethods: List<String> = emptyList(),
+    /** 可充值区间，如 "0.00-200.00"（来自账单 minAmt / maxAmt）。 */
+    val amountRange: String = "",
     val rawData: String = "",
 )
 
